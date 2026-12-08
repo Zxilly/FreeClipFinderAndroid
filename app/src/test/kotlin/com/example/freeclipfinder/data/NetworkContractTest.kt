@@ -1,0 +1,297 @@
+package com.example.freeclipfinder.data
+
+import com.example.freeclipfinder.protocol.*
+import java.net.URLDecoder
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.*
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.Assert.*
+import org.junit.Test
+
+class NetworkContractTest {
+  @Test fun passwordLoginSelectsAccountAndFinishesOAuth() = runBlocking {
+    MockWebServer().use { server ->
+      server.start()
+      val base = server.base()
+      val sid = "d".repeat(84)
+      server.respond("portal login")
+      server.respond("""{"cookieVersion":"UP_CAS_fixture"}""")
+      server.respond("""{"pageToken":"page","pageTokenKey":"key"}""")
+      server.respond("""{"sid":"$sid"}""")
+      server.respond("""{"errorCode":"0"}""")
+      server.respond("""{"siteInfoList":[{"loginID":"account1","siteID":"1"},{"loginID":"account2","siteID":"2"}]}""")
+      server.respond("""{"errorCode":"0"}""")
+      server.respond("""{"callbackURL":"$base/callback?ticket=cas"}""")
+      server.redirect("/callback-complete")
+      server.respond("CAS complete", "loginID=test; Path=/", "siteID=2; Path=/")
+      server.respond("""{"signatureInfo":{"signature":"sig","nonce":"nonce"},"loginInteractInfo":{"cas":{"casLoginRedirectUrl":"$base/ticket"}}}""")
+      server.redirect("$base/ticket-complete?ticket=oauth-fixture")
+      server.respond("ticket arrived")
+      server.respond("""{"code":"bare-code"}""")
+      server.respond("home transit", "JSESSIONID=session; Path=/", "token=fixture; Path=/")
+      server.respond("home", "CSRFToken=csrf; Path=/", "USER_ID=user; Path=/")
+      val jar = PortalCookies()
+      var savedId = ""
+      val records = server.login(jar).login("+86 138-1234-5678", "fixture-pass", null, { id, fp ->
+        savedId = id
+        assertFalse(Fingerprint.unseal(fp).containsKey("localStorage"))
+      }) { sites ->
+        assertEquals(listOf("1", "2"), sites.map(LoginSite::siteId))
+        sites.last()
+      }
+      assertEquals(sid, savedId)
+      assertTrue(PortalCookies.valid(PortalCookies(records).fields(server.url("/"))))
+      val requests = List(16) { server.request() }
+      assertEquals("/CAS/portal/login.html", requests[0].target)
+      assertTrue(requests[1].target.startsWith("/CAS/IDM_W/ajaxHandler/common/getBaseSwitchInfo?"))
+      assertTrue(requests[1].target.endsWith("&cVersion=UP_CAS_6.26.2.100"))
+      assertTrue(requests[2].target.endsWith("&cVersion=UP_CAS_fixture"))
+      assertEquals("login", requests[2].form()["pageName"])
+      assertEquals("7", requests[3].form()["reqClientType"])
+      assertEquals("7000000", requests[3].form()["loginChannel"])
+      assertEquals("page", requests[3].form()["pageToken"])
+      assertEquals("0", requests[4].form()["operType"])
+      assertEquals("13812345678", requests[4].form()["userAccount"])
+      assertEquals("008613812345678", requests[5].form()["userAccount"])
+      assertEquals("12", requests[5].form()["operType"])
+      assertEquals("13", requests[6].form()["operType"])
+      assertEquals("account2", requests[6].form()["anonymousLoginID"])
+      assertEquals("fixture-pass", requests[7].form()["password"])
+      assertEquals("2", requests[7].form()["siteID"])
+      assertEquals("$base/others/login.action", requests[7].form()["service"])
+      assertEquals("https://www.huawei.com/auth/account/pwdlowlogin", requests[7].form()["scope"])
+      assertEquals("/callback?ticket=cas", requests[8].target)
+      assertEquals("navigate", requests[8].headers["Sec-Fetch-Mode"])
+      assertEquals("/callback-complete", requests[9].target)
+      assertEquals("/oauth2/ajax/getLoginWay", requests[10].target)
+      assertEquals("v3", requests[10].headers["interfaceVersion"])
+      assertEquals("openid", requests[10].json().text("scope"))
+      assertFalse(requests[10].json().getValue("client_id").jsonPrimitive.isString)
+      assertEquals("/ticket", requests[11].target)
+      assertEquals("/ticket-complete?ticket=oauth-fixture", requests[12].target)
+      assertEquals("oauth-fixture", requests[13].json().text("ticket"))
+      assertEquals("sig", requests[13].json().text("signature"))
+      assertTrue(requests[13].target.endsWith("&display=page"))
+      assertEquals("/homeTransit?code=bare-code", requests[14].target)
+      assertEquals("/home", requests[15].target)
+    }
+  }
+
+  @Test fun loginAuthBridgeRepeatsRiskAndExchangesTicket() = runBlocking {
+    MockWebServer().use { server ->
+      server.start()
+      val base = server.base()
+      val sid = "a".repeat(84)
+      val service = "$base/oauth2/bridgeCallback"
+      server.respond("login")
+      server.respond("""{"cookieVersion":"fixture"}""")
+      server.respond("""{"pageToken":"page","pageTokenKey":"key"}""")
+      server.respond("""{"sid":"$sid"}""")
+      server.respond("""{"errorCode":"0"}""")
+      server.respond("""{"siteInfoList":[{"loginID":"one","siteID":"1"}]}""")
+      server.respond("""{"callbackURL":"$base/callback?ticket=cas"}""")
+      server.respond("CAS landing")
+      server.respond("""{"signatureInfo":{"signature":"sig"},"loginInteractInfo":{"cas":{"casLoginRedirectUrl":"$base/loginAuth"}}}""")
+      server.respond("""<input name="service" value="$service"><input name="reqClientType" value="91"><input name="loginChannel" value="90000301"><input name="pageToken" value="bridgePage"><input name="pageTokenKey" value="bridgeKey">""")
+      server.respond("""{"sid":"$sid"}""")
+      server.respond("""{"errorCode":"0"}""")
+      server.respond("""{"siteInfoList":[{"loginID":"one","siteID":"1"}]}""")
+      server.respond("""{"callbackURL":"$service?ticket=bridged"}""")
+      server.respond("authorized")
+      server.respond("""{"code":"$base/homeTransit?code=full-url"}""")
+      server.respond("landed", "JSESSIONID=s; Path=/", "token=t; Path=/", "loginID=l; Path=/", "siteID=1; Path=/")
+      server.respond("home", "CSRFToken=c; Path=/", "USER_ID=u; Path=/")
+      val jar = PortalCookies()
+      val result = server.login(jar).login("Me@Example.net", "fixture-pass", null, { _, _ -> }, { error("Unexpected account selection") })
+      assertTrue(PortalCookies.valid(PortalCookies(result).fields(server.url("/"))))
+      val requests = List(18) { server.request() }
+      assertEquals("91", requests[10].form()["reqClientType"])
+      assertEquals("90000301", requests[10].form()["loginChannel"])
+      assertEquals("bridgePage", requests[10].form()["pageToken"])
+      assertEquals("Me@Example.net", requests[12].form()["userAccount"])
+      assertEquals(service, requests[13].form()["service"])
+      assertEquals("bridged", requests[15].json().text("ticket"))
+      assertEquals("/homeTransit?code=full-url", requests[16].target)
+    }
+  }
+
+  @Test fun verificationStopsBeforePasswordAndFourthAttemptIsLocal() = runBlocking {
+    MockWebServer().use { server ->
+      server.start()
+      val login = server.login(PortalCookies())
+      val sid = "0".repeat(84)
+      repeat(3) {
+        server.respond("login")
+        server.respond("""{"cookieVersion":"version"}""")
+        server.respond("""{"pageToken":"p","pageTokenKey":"k"}""")
+        server.respond("""{"sid":"$sid"}""")
+        server.respond("""{"errorCode":70008804,"errorDesc":"twoFactorList"}""")
+        val failure = runCatching { login.login("u@example.com", "fixture-pass", null, { _, _ -> }, { error("Unexpected selection") }) }.exceptionOrNull() as ProtocolException
+        assertEquals(Problem.VERIFICATION, failure.problem)
+        assertEquals("70008804", failure.code)
+      }
+      val blocked = runCatching { login.login("U@example.com", "fixture-pass", null, { _, _ -> }, { error("Unexpected selection") }) }.exceptionOrNull() as ProtocolException
+      assertEquals("LOGIN_THROTTLED", blocked.code)
+      assertEquals(15, server.requestCount)
+      repeat(15) { assertFalse(server.request().form().containsKey("password")) }
+    }
+  }
+
+  @Test fun portalDevicesPollingRotatingSessionAndBellHeaders() = runBlocking {
+    MockWebServer().use { server ->
+      server.start()
+      val url = server.url("/")
+      val base = server.base()
+      val cookies = PortalCookies(PortalCookies.pasted("JSESSIONID=session; CSRFToken=first; USER_ID=user", url))
+      val api = PortalApi(RetrofitWire(base, "application/json;charset=UTF-8", cookies), cookies, base)
+      server.respond("""{"code":0,"deviceList":[{"deviceId":"own","deviceName":"FreeClip","deviceType":3,"perDeviceType":"1","deviceSn":"SN","capability":["bell"]}]}""",
+        "JSESSIONID=session; Path=/", "CSRFToken=rotated; Path=/")
+      server.respond("""{"code":0,"shareGrantInfoList":[{"senderUserId":"family","deviceList":[{"deviceId":"shared","deviceType":3,"capability":["bell"]}]}]}""")
+      server.respond("""{"code":0,"deviceList":[{"deviceId":"tag","deviceType":4}]}""")
+      val devices = api.devices()
+      assertEquals(listOf(DeviceGroup.OWNED, DeviceGroup.SHARED, DeviceGroup.TAG), devices.map(DeviceEntry::group))
+      server.respond("""{"code":0}""")
+      server.respond("""{"code":1,"cptLocateInfoList":[{"cptList":"0","batteryStatus":"{\"percentage\":\"83\",\"isCharging\":\"1\"}"}]}""")
+      server.respond("""{"code":0,"exeResult":"900","locateInfo":"{\"coordinateInfo\":{\"latitude\":39.91,\"longitude\":116.41,\"sysType\":\"2\"}}","cptLocateInfoList":[{"cptList":"1","batteryStatus":{"percentage":42,"isCharging":"0"}}]}""")
+      val found = api.locate(devices[1])
+      assertTrue(found.stale)
+      assertEquals(CoordinateSystem.BD09, found.positions.single().system)
+      assertEquals(listOf(Battery(83, true), Battery(42, false)), found.components.map(ComponentInfo::battery))
+      val first = server.request()
+      assertEquals("/findDevice/getMobileDeviceList", first.target)
+      assertEquals("2", first.json().text("tabLocation"))
+      assertEquals("first", first.headers["CSRFToken"])
+      assertEquals("application/json;charset=UTF-8", first.headers["Content-Type"])
+      assertEquals("web", first.headers["x-hw-framework-type"])
+      assertEquals(first.json().text("traceId"), first.headers["x-hw-trace-id"])
+      val shared = server.request()
+      assertEquals("rotated", shared.headers["CSRFToken"])
+      assertEquals("/findDevice/getShareGrantInfo", shared.target)
+      assertEquals("1", server.request().json().text("tabLocation"))
+      val start = server.request()
+      assertEquals("/findDevice/locate", start.target)
+      assertEquals("family", start.json().text("senderUserId"))
+      assertEquals("2", start.json().text("relationType"))
+      for (seq in 0..1) {
+        val poll = server.request()
+        assertEquals("/findDevice/queryLocateResult", poll.target)
+        assertEquals(seq.toString(), poll.json().text("sequence"))
+        assertEquals("false", poll.json().text("presetDevice"))
+        assertEquals(start.headers["x-hw-trace-id"], poll.headers["x-hw-trace-id"])
+      }
+      server.respond("""{"code":7,"info":"Try again"}""")
+      server.respond("""{"code":0}""")
+      api.bell(devices[0], stop = false)
+      assertTrue(api.bellRemainingMillis(devices[0]) in 25_000..30_000)
+      val cooldown = runCatching { api.bell(devices[0], stop = false) }.exceptionOrNull() as ProtocolException
+      assertEquals("BELL_COOLDOWN", cooldown.code)
+      server.respond("""{"code":0}""")
+      api.bell(devices[0], stop = true)
+      val bells = List(3) { server.request() }
+      assertEquals(listOf("/findDevice/portalBellReq", "/findDevice/portalBellReq", "/findDevice/portalStopBellReq"), bells.map { it.target })
+      bells.forEach {
+        assertEquals("noh-an00", it.headers["x-hw-model"])
+        assertEquals("0", it.headers["x-hw-framework-type"])
+        assertEquals("https://cloud.huawei.com", it.headers["Origin"])
+        assertEquals("", it.json().text("cptList"))
+      }
+      server.respond("""{"code":990}""", "JSESSIONID=; Path=/; Max-Age=0")
+      val expired = runCatching { api.heartbeat() }.exceptionOrNull() as ProtocolException
+      assertEquals(Problem.REAUTH, expired.problem)
+      assertFalse(PortalCookies.valid(cookies.fields(url)))
+      val heartbeat = server.request()
+      assertTrue(heartbeat.target.startsWith("/heartbeatCheck?checkType=1&traceId="))
+      assertNull(heartbeat.headers["Content-Type"])
+    }
+  }
+
+  @Test fun findNetworkRequestsHaveSpecifiedHeadersAndBodies() = runBlocking {
+    MockWebServer().use { server ->
+      server.start()
+      val base = server.url("/nearby/findnetwork/v1/").toString()
+      val network = FindNetworkApi(RetrofitWire(base, "application/json; charset=UTF-8"),
+        { NetworkIdentity("aaid", "d".repeat(64), "ELS-AN00", "fixture-token") }, base, now = { 1700000000123 })
+      val key = "11".repeat(32)
+      val signing = "04" + "22".repeat(64)
+      val nonce = "33".repeat(32)
+      val entry = """{"encPubKey":"$key","signPubKey":"$signing","nonce":"$nonce","version":"""
+      server.respond("""{"returnCode":"0","result":[""" + entry + "\"9\"}," + entry + "\"10\"}]}")
+      server.respond("""{"returnCode":"0","result":{"pairingMsg":"00c2"}}""")
+      server.respond("""{"returnCode":"0","result":{}}""")
+      server.respond("""{"returnCode":"50002003001"}""")
+      server.respond("""{"returnCode":"0","result":{"bindTime":1700000000456}}""")
+      server.respond("""{"returnCode":"RET_TAG_NOT_PAIRED"}""")
+      server.respond("""{"returnCode":"0","result":[]}""")
+      server.respond("""{"returnCode":"0","result":[]}""")
+      val serverKey = network.keys("0")
+      assertEquals("10", serverKey.version)
+      assertEquals(65, serverKey.signing.size)
+      assertArrayEquals("00c2".fromHex(), network.prepare("session", serverKey.version, byteArrayOf(1, 2)))
+      val c5 = ByteArray(80) { (it + 1).toByte() }
+      network.complete("session", c5)
+      assertEquals(1700000000456, network.end("session", 1700000000123))
+      network.unpair("fid")
+      network.devices()
+      network.serialNumbers()
+
+      val end = """{"sessionId":"session","bindTime":1700000000123,"event":0}"""
+      val hex = c5.toHex()
+      val expected = linkedMapOf(
+        "tag/server_pub_key/list" to """{"version":"0"}""",
+        "tag/pairing/preparation" to """{"sessionId":"session","pubVersion":"10","pairingMsg":"0102"}""",
+        "tag/pairing/completion" to """{"sessionId":"session","pairingMsg":"$hex"}""",
+        "tag/pairing/end" to end,
+        "tag/unpairing" to """{"sn":"fid"}""",
+        "tag/user/devlist" to "{}",
+        "devicesync/user/snlist" to "{}",
+      )
+      for ((route, body) in expected) {
+        repeat(if (route == "tag/pairing/end") 2 else 1) {
+          val request = server.request()
+          assertEquals("/nearby/findnetwork/v1/$route", request.target)
+          assertEquals(wireJson.parseToJsonElement(body), request.json())
+          assertEquals("application/json; charset=UTF-8", request.headers["Content-Type"])
+          assertEquals("Bearer fixture-token", request.headers["Authorization"])
+          assertEquals("aaid", request.headers["aaid"])
+          assertEquals("d".repeat(64), request.headers["deviceId"])
+          assertEquals("1700000000", request.headers["timeStamp"])
+          assertTrue(request.headers["srcTranID"]!!.matches(Regex("[0-9a-f]{32}")))
+          assertEquals("zh-CN", request.headers["language"])
+          assertEquals("ELS-AN00", request.headers["deviceType"])
+          assertEquals("61600330", request.headers["sdkVersion"])
+          assertEquals("Android", request.headers["osVersion"])
+          assertEquals("6.16.0.330", request.headers["version"])
+          assertEquals("20211217", request.headers["FindNetworkVersion"])
+        }
+      }
+    }
+  }
+
+  private fun MockWebServer.base() = url("/").toString().removeSuffix("/")
+
+  private fun MockWebServer.login(jar: PortalCookies): CasLogin {
+    val base = base()
+    val endpoints = LoginEndpoints(base, base, base, base)
+    return CasLogin(RetrofitWire(base, "application/json", jar, endpoints::allowed), jar, LoginThrottle(), endpoints)
+  }
+
+  private fun MockWebServer.respond(body: String, vararg cookies: String) {
+    enqueue(MockResponse.Builder().body(body).apply { cookies.forEach { addHeader("Set-Cookie", it) } }.build())
+  }
+
+  private fun MockWebServer.redirect(location: String) {
+    enqueue(MockResponse.Builder().code(302).addHeader("Location", location).build())
+  }
+
+  private fun MockWebServer.request(): RecordedRequest = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
+
+  private fun RecordedRequest.form() = body?.utf8().orEmpty().split('&').filter { '=' in it }.associate {
+    val pair = it.split('=', limit = 2)
+    URLDecoder.decode(pair[0], Charsets.UTF_8) to URLDecoder.decode(pair[1], Charsets.UTF_8)
+  }
+
+  private fun RecordedRequest.json() = wireJson.parseToJsonElement(checkNotNull(body).utf8()).jsonObject
+}

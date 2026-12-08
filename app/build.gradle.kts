@@ -2,7 +2,12 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
   alias(libs.plugins.kotlin.serialization)
+  alias(libs.plugins.ksp)
+  alias(libs.plugins.hilt)
 }
+
+val mockPort = providers.gradleProperty("finderMockPort").map(String::toInt).getOrElse(0)
+require(mockPort in 0..65535)
 
 android {
   namespace = "com.example.freeclipfinder"
@@ -16,8 +21,13 @@ android {
   }
 
   buildTypes {
+    debug {
+      if (mockPort != 0) applicationIdSuffix = ".mock"
+      buildConfigField("int", "FINDER_MOCK_PORT", mockPort.toString())
+    }
     release {
       isMinifyEnabled = false
+      buildConfigField("int", "FINDER_MOCK_PORT", "0")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
@@ -28,7 +38,7 @@ android {
   buildFeatures {
     compose = true
     aidl = false
-    buildConfig = false
+    buildConfig = true
     shaders = false
   }
 
@@ -37,13 +47,31 @@ android {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
   }
+
+  testOptions.unitTests.isIncludeAndroidResources = true
+  lint { lintConfig = rootProject.file("lint.xml") }
 }
 
 kotlin {
   jvmToolchain(21)
+  compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
 
 dependencies {
+  implementation(project(":protocol"))
+  implementation(libs.retrofit.core)
+  implementation(libs.retrofit.serialization)
+  implementation(libs.okhttp.core)
+  implementation(libs.kotlinx.serialization.json)
+  implementation(libs.androidx.room.runtime)
+  implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.security.crypto)
+  implementation(libs.hilt.android)
+  ksp(libs.hilt.compiler)
+  ksp(libs.androidx.room.compiler)
+  testImplementation(libs.okhttp.mockwebserver)
+  testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.test.core)
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)

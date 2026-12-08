@@ -196,45 +196,60 @@ Notify  : 0f9f8002-2ab2-45fb-82db-ba8efceae4b6   (earbud → phone, 订阅 CCCD 
 ```
 - 扫描:`BLUETOOTH_SCAN`(S+) / 旧权限兼容;按 Service UUID 过滤或按名称 `FreeClip`
 - 连接:`connectGatt(autoConnect=false, TRANSPORT_LE)`,连接成功后 `requestMtu(512)`,`onMtuChanged` 后 `discoverServices()`;通知回调数据为完整命令帧
-- 长包:单帧超过 `(MTU-3)` 时按 TLV 边界拆分发送
+**命令帧**(帧头 6 字节,已锁定):
+```
+[0]   seq   (0..199,每连接递增取模)
+[1]   cmdId
+[2..4] len   (payload 长度, LE24)
+[5]   flags (0x00 明文 / 0x01 加密)
+[6..] payload
+```
 
-**命令帧**(已确认的常量):
+**TLV 编码(payload 明文形态)**:
 ```
-帧头 6 字节: [0]=seq(0..199, 递增取模)  [1]=cmdId  [2..4]=payload长度(LE24)  [5]=flags
-[6..] = payload(TLV 列表;或配对成功后的加密载荷)
-TLV: [type(1B)][len(2B LE)][value]
+[type(1B)][len(1B)][value(len)]
 ```
-**命令表(serviceId 一律 0x33)**:
-```
-deviceDetail     cmdId=0x08  请求0x08   TLV types: 0x00..0x0D
-DeviceStatus     cmdId=0x16  请求0x16   flags=0x01  TLV: 0x25,0x41,0x42
-StartSound       cmdId=0x1D  请求0x13   TLV: 0x2D
-StopSound        cmdId=0x1D  请求0x14   TLV: 0x2D
-soundFinishNotification      通知0x15
-connectAuth      cmdId=0x1D  请求0x68   TLV: 0x2D
-deviceAdvFrequency cmdId=0x1D 请求0x1C   TLV: 0x2D
-startNearLinkFind cmdId=0x1D 请求0x69 ; stopNearLinkFind 0x6A
-CMD_CALIBRATE_KEY=103(0x67) CMD_ROTATE=25(0x19) CMD_COMMON_REPLY=29(0x1D)
-```
-**deviceDetail TLV 类型语义**(0x00..0x0D 依次):productId, subProductId, hotaVersion, hotaCustVersion, manufacturerId, manufacturerName, services, accessoryCapabilities, findNetworkVersion, firmwareVersion, batteryType, batteryLevel, deviceName, devicetypeId — 用于配对后读取设备详情并上报。
+- len 为**单字节**;value >200B 拆成**多条同 type TLV**(每片 ≤200B),接收端**合并连续同 type 的 TLV**
+- flags=0x01 时:**整段 TLV 字节流**(拼接后)加密入帧:`gcm3(ltk_current, tlvBytes, aad=null)` → `IV16‖CT‖TAG16`
+- 加密后数据 >200B 时多包发送:N=ceil(L/202) 片,每片帧 = `[6B 头][N-1][index][flags][≤202B 片]`;接收端按 index 重组出完整密文再解密
 
-**响应校验**:`payload[0]==0x00` 成功,`0x01` 参数错误;帧校验失败/超时按设备离线处理。
+**响应路由**:
+- 请求/响应用同一 cmdId(0x08/0x10/0x11/0x12);响应帧 flags 与请求一致(flags=0x01 先解密再按 TLV 解析)
+- `receiveResult`(0x1D,flags 0x01):解密后 value = `[srcCmdId(1B)][result(1B)]`;result:0=成功 1=设备忙(拒绝响铃)2=测量进行中 4=测距忙 8=OTA 中
+- `soundFinishResult`(0x15):设备主动通知(响铃自然结束)
 
-## 7. 配对协议(绑定 FreeClip 2)— 精确规格
+**命令表(serviceId 一律 0x33,已锁定)**:
+```
+queryAllTagInfo           cmdId=0x08 flags=0x00   响应 TLV types 0x00..0x0D
+startConfiguration        cmdId=0x10 flags=0x00   TLV(0x20, nonce32)        → 响应=同cmdId,合并TLV值=C0(≥262B)
+configurationFinal         cmdId=0x11 flags=0x00   TLV(0x22, c3‖ephY.pub32) → 响应=同cmdId,合并TLV值=C4C5块
+finishConfiguration       cmdId=0x12 flags=0x00   TLV(0x24, {0x00})         → 响应首字节 0x00=成功
+configurationKeyRoll      cmdId=0x19 flags=0x01   TLV(0x27,nextRollData)‖TLV(0x2B,utc8B)‖TLV(0x43,时区2B)
+configurationAdvFrequency cmdId=0x1C flags=0x01   TLV(0x2C, 频率参数)
+unPair                    cmdId=0x18 flags=0x01   TLV(0x81, {0x18})
+startSound                cmdId=0x13 flags=0x01   TLV(0x81, {0x13})
+stopSound                 cmdId=0x14 flags=0x01   TLV(0x81, {0x14})
+queryTagStatus            cmdId=0x16 flags=0x01   TLV(0x81, {0x16})
+receiveResult             cmdId=0x1D flags=0x01   (响应帧)
+soundFinishResult         cmdId=0x15              (通知帧)
+```
+**deviceDetail(0x08)响应 TLV 类型语义**(0x00..0x0D 依次):productId, subProductId, hotaVersion, hotaCustVersion, manufacturerId, manufacturerName, services, accessoryCapabilities, findNetworkVersion, firmwareVersion, batteryType, batteryLevel, deviceName, devicetypeId — 配对时读取,findNetworkVersion 作为 fnVersion。
+
+## 7. 配对协议(绑定 FreeClip 2)— 精确规格(字节级,全部锁定)
 
 **密码学原语**(全部用 BouncyCastle,Android 端禁用自定义实现):
 - 曲线 id:`0=secp224r1` `1=secp224k1` `2=secp256r1` `3=secp256k1` `4=X25519`;keySizePub={57,57,65,65,32},keySizePrv={28,28,32,32,32}
 - `X25519(priv32, pub32) → shared32`
-- `HKDF-SHA256(ikm, salt, info, L)`
-- `AES-128-GCM`:三参形态 `gcm(key16, data, aad)` 输出 `IV16‖CT‖TAG16`(IV 随机);四参形态 `gcm(key16, data, aad, iv16)` 输出 `CT‖TAG16`
-- `ECDSA-P256 验签`:输入 `signPubKey65B(未压缩点)`、明文、`sig64B(r32‖s32)`
-- 长度常量:`C0_LEN=262` `C3_Y_LEN=524` `C4_LEN=110` `C4_MIN_LEN=107` `C5_LEN=80` `NONCE_LEN=32` `UID_LEN=20` `SN_LEN=22` `S_LEN=64` `SIGN_KEY_LEN=65` `PUBLIC_KEY_224=57` `PRIVATE_KEY_224=28`
+- `HKDF-SHA256(ikm, salt, info, L)`;两参便捷形态 = info=null、L=16
+- `AES-128-GCM` 三参形态 `gcm(key16, data, aad)` 输出 `IV16‖CT‖TAG16`(IV 随机);四参形态 `gcm(key16, data, aad, iv16)` 输出 `CT‖TAG16`
+- `ECDSA-P256 验签`:signPubKey 65B(未压缩点)、明文、sig 64B(r‖s)
+- 常量:`C0_LEN=262` `C3_Y_LEN=524` `C4_LEN=110` `C4_MIN_LEN=107` `C5_LEN=80` `NONCE_LEN=32` `UID_LEN=20` `SN_LEN=22` `S_LEN=64` `SIGN_KEY_LEN=65` `P224 pub=57/prv=28` 状态字节=`'0'`(0x30)×2
 
-**ECIES(C1 加密用,精确布局)**:
+**ECIES(C1 加密,精确布局)**:
 ```
 eciesEncrypt(serverPub32, plaintext):
   eph = X25519 新密钥对; nonce = random(32)
-  share = X25519(eph.priv, serverPub)
+  share = X25519(eph.priv, serverPub32)
   okm   = HKDF-SHA256(ikm=share, salt=null, info=nonce, L=32)
   key16 = okm[0..16]; iv16 = okm[16..32]
   ct    = gcm4(key16, plaintext, aad=null, iv16)        // CT‖TAG
@@ -242,52 +257,79 @@ eciesEncrypt(serverPub32, plaintext):
 eciesDecrypt 反之(切片顺序 nonce→pub→ct)。
 ```
 
-**流程(状态机)**:
+**配对全流程(状态机,依序执行)**:
 ```
-[预置] 从 tag/server_pub_key/list 取最新版本 → pubVersion, serverEncPub32, serverSignPub65, nonce32
-[会话] sessionId = 随机32hex;生成临时密钥 ephY = X25519新对;发送 connectAuth 与 deviceDetail 到耳机,
-       读取设备 C0(262B:含耳机侧临时 X25519 公钥与其身份信息)
-[C1]  c1 = <由 C0 与账号上下文组装的配对请求明文>                    // 262B C0 + 20B uid
-       pairingMsg = hex( eciesEncrypt(serverEncPub32, c1) )
-       POST tag/pairing/preparation {sessionId, pubVersion, pairingMsg}
-       → resp.result.pairingMsg(hex) = [ Z(32) ‖ C2加密块 ]
-[C2]  z = 前32B(校验为合法 X25519 公钥); c2ct = 其余
-       wk1  = HKDF-SHA256(ikm=X25519(ephY.priv, z), salt="workkey1".UTF8, info=null, L=16)
-       plainC2 = gcm3解密(wk1, c2ct, aad=z)                    // c2ct = IV‖CT‖TAG
-       校验: plainC2 尾部64B = S2,对 plainC2 去掉S2的部分用 serverSignPub65 做 ECDSA-P256 验签
-       mkOs = HKDF-SHA256(ikm=X25519(ephY.priv, z), salt=plainC2(去S2), info=null, L=16)
-       random32 = plainC2尾部96..64段; uid20 = plainC2前20B; fids 按每151B拆分
-[C3]  wkTO = HKDF-SHA256(ikm=X25519(ephY.priv, <plainC2内嵌的耳机公钥32B>), salt="workkey2".UTF8, L=16)
+[预置] POST tag/server_pub_key/list {"version": <设备 fnVersion>} → 取最新:
+       pubVersion、encPubKey(32B X25519)、signPubKey(65B P-256);持久化
+[连接] GATT 连接 → queryAllTagInfo(0x08) 读取设备详情(findNetworkVersion 即 fnVersion)
+[C0]  生成本次配对随机 nonce32(每轮新随机,落库为 n)
+       startConfiguration(0x10, flags 0x00, TLV(0x20, nonce32))
+       → 响应(同 cmdId):合并 TLV 值 = C0(≥262B,含耳机侧身份与临时公钥)
+[C1]  生成 ephY(X25519 新对);C1明文 = nonce32 ‖ ephY.pub32 ‖ C0        // 32+32+C0
+       pairingMsg = hex( eciesEncrypt(encPubKey, C1明文) )
+       POST tag/pairing/preparation {"sessionId":S, "pubVersion":pubVersion, "pairingMsg":pairingMsg}
+       → resp.result: {pairingMsg(hex), timestamp, prodId, fid, displayName}
+[C2]  resp.pairingMsg → bytes(须 >32B):
+       Z = 前 32B(X25519 公钥合法性校验);ct = 其余
+       wk1 = HKDF(X25519(ephY.priv, Z), salt="workkey1", L=16)
+       plainC2 = gcm3解密(wk1, ct, aad=Z)                  // ct = IV‖CT‖TAG
+       V = plainC2[0 .. len-64);S2 = plainC2[len-64 .. len)
+       ECDSA-P256 验签(signPubKey, V, S2),失败即终止
+       uid20    = V[0..20)
+       n_fid    = (plainC2.len - 244) / 151                // fid 数
+       fids[i]  = V[V.len-64-22*n_fid + 22i .. +22)        // 每条 22B
+       Xpub32   = V[V.len-96-22*n_fid .. +32)              // 耳机侧 X25519 公钥
+       r32      = V[V.len-32 .. +32)                       // 随机数,落库为 r
+       mkOs     = HKDF(X25519(ephY.priv, Z), salt=V, L=16)
+       sharedYx = X25519(ephY.priv, Xpub32)
+       mkTO_i   = HKDF(sharedYx, salt=(componentType==1 ? V‖fid_i : V), L=16)  // 耳机=1 → V‖fid
+[C3]  wkTO = HKDF(sharedYx, salt="workkey2", L=16)        // 仅用于加密 C3
        ephP = secp224r1 新密钥对(28B/57B)
-       bindBaseTime = 对齐:若账号已有其它配对设备,按 900000ms 周期对齐到已存 pairingTime 网格
-       origin = LE64(bindBaseTime) ‖ uid20 ‖ S2 ‖ ephP.pub(57B)
-       c3 = gcm3加密(wkTO, origin, aad=ephY.pub32)             // IV‖CT‖TAG
-       将 c3 通过 BLE 下发耳机(cmdId 见配对命令),并等待设备响应
-[C4C5] 设备返回 C4C5 块;按 fidNum 校验长度((n>1? 22:0) + C4_LEN + (n-1)*C4_MIN_LEN + 32)
-       vkTO1 = HKDF-SHA256(ikm=mkTO, salt=fid.UTF8‖"TagOwnerPairingVerifyKey".UTF8, L=16)
-       plainC4 = gcm3解密(vkTO1, c4, aad=nonce32)
-       校验末2位状态字节均为 '0'(0x30)
-       c5 = 响应块末尾 80B
-       POST tag/pairing/completion {sessionId, pairingMsg=hex(c5)}
-[End] POST tag/pairing/end {sessionId, bindTime=<本地时钟>, event:0} → resp.result.bindTime 为云权威绑定时间
-       失败可对 event==0 重试一次
-[持久化] mkTO、n、r、fid、bindTime、耳机 MAC → Room(加密存储)
+       timestamp = 云端 preparation 响应的 timestamp(为 0 时用本地时钟);
+       若本账号已有其它配对设备(不同 SN)则对齐 900000ms 网格:
+         base = otherPairingTime + 900000*((timestamp - otherPairingTime)/900000)
+       origin = LE64(timestamp) ‖ V ‖ S2 ‖ ephP.pub(57B)
+       c3 = gcm3加密(wkTO, origin, aad=ephY.pub32)         // IV‖CT‖TAG;c3‖ephY.pub32 总长=524=C3_Y_LEN
+       configurationFinal(0x11, flags 0x00, TLV(0x22, c3‖ephY.pub32))
+[C4C5] 响应(同 cmdId):合并 TLV 值 = C4C5 块
+       总长校验 = (n_fid>1 ? 22 : 0) + 110 + (n_fid-1)*107 + 112       // 单 fid = 222B
+       c4ct = C4C5[0 .. (n_fid>1?22:0)+110+(n_fid-1)*107+32)           // 单 fid = 142B = IV16‖C4明文(110)‖TAG16
+       c5   = C4C5 末尾 80B                                           // = C5_LEN
+       vkTO1 = HKDF(mkTO, salt = fid‖"TagOwnerPairingVerifyKey", L=16)
+       C4明文 = gcm3解密(vkTO1, c4ct, aad=nonce32)
+       C4明文布局:[label "pairingResponseMToOwner"(23B)][fid×n_fid(22B/条,仅多 fid 长形态)]
+                   [2 状态字节(均须 0x30)][每 fid:P224公钥(57B)‖sk(28B),共 85B/条]
+        - 单 fid 短形态长 = 23+2+85 = 110 = C4_LEN;多 fid 长形态 = 25+107*n_fid
+        - 状态字节偏移 = len - n_fid*85 - 2;P_i = C4明文[len-(n_fid-i)*85 .. +57),sk_i = 同址+57
+        - keyP_i = P224 组合(ephP.pub57, P_i);skc_i = 组合(ephP.prv28, sk_i) — 持久化
+       POST tag/pairing/completion {"sessionId":S, "pairingMsg":hex(c5)}
+[End]  finishConfiguration(0x12, flags 0x00, TLV(0x24, {0x00})) → 响应首字节 0x00=成功
+       POST tag/pairing/end {"sessionId":S, "bindTime":<本地毫秒>, "event":0}
+       → resp.result.bindTime = 云权威绑定时间(event=0 失败重试 1 次;失败收尾 event=2;取消=1)
+[keyRoll] 成功后立即下发 configurationKeyRoll(0x19, flags 0x01, 加密):
+       TLV(0x27, nextRollData) ‖ TLV(0x2B, utcNow 8B 小端) ‖ TLV(0x43, 时区 2B={带符号小时, 分钟余})
+       nextRollData = int32LE(距下一 15 分钟格毫秒,最小 20000) ‖ int32LE(当前 period)
+                      ‖ P_period(当前周期广播公钥) ‖ T_short{period-1}(32B) ‖ ltk{period-1}(16B) ‖ T_long{j-1}
+                      (period=1 时 P 之后各段省略;此命令结构供真机对拍微调)
+[落库] uid、fid、keyP、skc、mkOs、mkTO、n(本次配对 nonce32)、r、pairingTime(=对齐 timestamp)、bindTime(云)
 ```
-**派生标签(UTF-8 字节,精确字符串)**:`"workkey1"` `"workkey2"` `"TagOwnerPairingVerifyKey"` `"UpdateVerifyKey"` `"pairingResponseMToOwner"` `"LongPeriod"` `"LongPeriodKey"` `"ShortPeriod"`
+**sessionId** = 随机 16 字符串的 UTF-8 字节 hex(32 hex 字符),全程复用。
 
-**长期密钥(本地响铃/近场命令加密用)**:
+**长期密钥(近场加密命令用,精确规格)**:
 ```
-longKey(period) = HKDF-SHA256(ikm=mkTO, salt = fid.UTF8 ‖ n ‖ r ‖ "LongPeriodKey".UTF8 ‖ int32LE(period), L=16)
-period 以 900000ms 为一格,由 bindTime 起算
-近场命令 payload = gcm3加密(longKey, TLV载荷, aad=null)
+period i = (now - pairingTime)/900000 + 1        // pairingTime = 对齐网格时间
+ltk_1 = HKDF(mkTO, salt = fid‖n‖r‖"LongPeriodKey"‖int32LE(1), L=16)
+ltk_i = HKDF(mkTO, salt = fid‖ltk_{i-1}‖"LongPeriodKey"‖int32LE(i), L=16)   // 链式派生至当前
+近场命令帧 flags=0x01:TLV 流整体 gcm3加密(ltk_i, aad=null)
 ```
+**派生标签(UTF-8,精确字符串)**:`"workkey1"` `"workkey2"` `"TagOwnerPairingVerifyKey"` `"UpdateVerifyKey"` `"pairingResponseMToOwner"` `"LongPeriod"` `"LongPeriodKey"` `"ShortPeriod"`
 
 **解绑流程**:`POST tag/unpairing {"sn": fid}` → 成功或 `RET_TAG_NOT_PAIRED` → 删除本地 Room 密钥记录 → 刷新设备列表。
 
 ## 8. 数据与存储
 
 - DataStore:登录模式、账号名(不存密码明文,密码仅登录过程内存使用;可选"记住密码"用 security-crypto 加密)、deviceId(84hex)、fp、aaid/UDID、AccessToken(高级设置)、自动刷新间隔(默认 15 分钟,0=关)
-- Room:`PairingKeyEntity{fid, sn, mac, mkTO(hex), n(hex), r(hex), bindTime, pairingTime, productId, displayName}`
+- Room:`PairingKeyEntity{uid, fid, mac, keyP(hex), skc(hex), mkOs(hex), mkTO(hex), n(hex), r(hex), pairingTime, bindTime, productId, displayName}`
 - 会话 Cookie:内存 + 持久化(加密);每次响应吸收 Set-Cookie
 
 ## 9. UI(Jetpack Compose,Material 3,Navigation3,中英双语 values-zh/values)
@@ -297,7 +339,7 @@ LoginScreen        账号/密码登录、Cookie 粘贴、多账号选择(登录�
 DeviceListScreen   分组卡片:我的设备 / 家人共享 / 防丢件;每卡:名称、型号、电量(耳机三部件)、定位状态、"详情"
 DeviceDetailScreen 定位卡片(坐标/精度/时间/坐标系来源,按钮:刷新定位、响铃、停止响铃、打开地图、解绑)
                    耳机三部件电量条;exeResult=900 时显示"离线上次位置"标记
-BindScreen         "绑定新耳机":扫描列表(RSSI)→选中→连接→步骤指示器(连接/C0/云端登记/完成)→结果与错误码
+BindScreen         "绑定新耳机":扫描列表(RSSI)→选中→连接→步骤指示器(连接/读详情/C0/C1云端/C3下发/C4C5/finish/keyRoll/完成)→结果与错误码
 SettingsScreen     Cookie 状态与会话剩余、重新登录、AccessToken(高级)、自动刷新间隔、设备指纹deviceId 重置
 ```
 状态:每个异步操作 `UiState<Loading/Error<Data>`,错误必须带协议错误码与 desc。响铃 30s 冷却在 UI 层呈现。
@@ -322,10 +364,12 @@ POST_NOTIFICATIONS(前台服务通知)
 5. **ECIES**:固定向量 roundtrip(用 §7 布局)
 6. **HKDF 标签**:RFC 5869 向量 + 本规格 ikm/salt/info 组合的确定性输出
 7. **GCM 两种形态**:roundtrip + IV 位置断言
-8. **配对派生**:用固定 eph/salt 向量断言 c1..c5 各步输出长度与切片偏移(C0_LEN、C3_Y_LEN、C4 长度公式)
-9. **BLE 帧编解码**:seq 模 200、头 6B、TLV 往返、MTU 拆分重组
-10. **MockWebServer**:登录 10 步流程(含多账号分支、验证码错误分支)、设备列表→定位→轮询、响铃头断言、v1 配对端点 body 断言
-11. **Room DAO** 内存测试
+8. **配对派生**:固定 eph/salt 向量断言 C1明文布局(nonce32‖Y32‖C0)、C2 切片偏移(V/S2/uid20/fids/Xpub32/r32 与 n_fid=(len-244)/151)、C3 origin 长度(8+V+64+57)、C4C5 切片(单 fid:总 222 = c4ct 142 + c5 80;C4明文 110 = label23+状态2+P57+sk28)
+9. **BLE 帧编解码**:seq 模 200、头 6B、TLV 单字节 len 往返、>200B 同 type 分片与合并、>200B 加密载荷 202B 多包分片重组、flags=0x01 加解密
+10. **LTK 链**:ltk_1 向量 + ltk_i 链式派生(period 对齐 900000ms 网格)
+11. **keyRoll 数据**:nextRollData 结构与 0x2B 小端时间
+12. **MockWebServer**:登录 10 步流程(含多账号分支、验证码错误分支)、设备列表→定位→轮询、响铃头断言、v1 配对端点 body 断言(preparation/completion/end/unpairing)
+13. **Room DAO** 内存测试
 
 ## 12. 构建与验收
 

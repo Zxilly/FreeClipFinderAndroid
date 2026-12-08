@@ -33,3 +33,4 @@ plugins {
 rootProject.name = "FreeClip Finder"
 
 include(":app")
+include(":protocol")

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- The workspace pins this JDK property and requires the file to remain unchanged. -->
+    <issue id="PropertyEscape">
+        <ignore path="gradle.properties" />
+    </issue>
+</lint>
