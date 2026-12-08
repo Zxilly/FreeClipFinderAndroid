@@ -219,20 +219,29 @@ class NetworkContractTest {
       val nonce = "33".repeat(32)
       val entry = """{"encPubKey":"$key","signPubKey":"$signing","nonce":"$nonce","version":"""
       server.respond("""{"returnCode":"0","result":[""" + entry + "\"9\"}," + entry + "\"10\"}]}")
-      server.respond("""{"returnCode":"0","result":{"pairingMsg":"00c2"}}""")
+      server.respond("""{"returnCode":"0","result":{"pairingMsg":"00c2","timestamp":1700000000100,"prodId":"product","fid":"fid","displayName":"FreeClip 2"}}""")
       server.respond("""{"returnCode":"0","result":{}}""")
       server.respond("""{"returnCode":"50002003001"}""")
       server.respond("""{"returnCode":"0","result":{"bindTime":1700000000456}}""")
+      server.respond("""{"returnCode":"0","result":{}}""")
+      server.respond("""{"returnCode":"0","result":{}}""")
       server.respond("""{"returnCode":"RET_TAG_NOT_PAIRED"}""")
       server.respond("""{"returnCode":"0","result":[]}""")
       server.respond("""{"returnCode":"0","result":[]}""")
       val serverKey = network.keys("0")
       assertEquals("10", serverKey.version)
       assertEquals(65, serverKey.signing.size)
-      assertArrayEquals("00c2".fromHex(), network.prepare("session", serverKey.version, byteArrayOf(1, 2)))
+      val prep = network.prepare("session", serverKey.version, byteArrayOf(1, 2))
+      assertArrayEquals("00c2".fromHex(), prep.message)
+      assertEquals(1700000000100L, prep.timestamp)
+      assertEquals("product", prep.productId)
+      assertEquals("fid", prep.fid)
+      assertEquals("FreeClip 2", prep.displayName)
       val c5 = ByteArray(80) { (it + 1).toByte() }
       network.complete("session", c5)
       assertEquals(1700000000456, network.end("session", 1700000000123))
+      network.closePairing("session", 1700000000123, cancelled = true)
+      network.closePairing("session", 1700000000123, cancelled = false)
       network.unpair("fid")
       network.devices()
       network.serialNumbers()
@@ -249,10 +258,13 @@ class NetworkContractTest {
         "devicesync/user/snlist" to "{}",
       )
       for ((route, body) in expected) {
-        repeat(if (route == "tag/pairing/end") 2 else 1) {
+        repeat(if (route == "tag/pairing/end") 4 else 1) { call ->
           val request = server.request()
           assertEquals("/nearby/findnetwork/v1/$route", request.target)
-          assertEquals(wireJson.parseToJsonElement(body), request.json())
+          val expectedBody = if (route == "tag/pairing/end" && call >= 2) {
+            body.replace("\"event\":0", "\"event\":" + (call - 1))
+          } else body
+          assertEquals(wireJson.parseToJsonElement(expectedBody), request.json())
           assertEquals("application/json; charset=UTF-8", request.headers["Content-Type"])
           assertEquals("Bearer fixture-token", request.headers["Authorization"])
           assertEquals("aaid", request.headers["aaid"])

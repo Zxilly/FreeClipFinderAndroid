@@ -53,6 +53,7 @@
     <string name="unpair_device">解绑 %1$s</string>
     <string name="unpair_title">解绑这个耳机？</string>
     <string name="unpair_confirm">解绑</string>
+    <string name="unpair_nearby">同时通过蓝牙解绑</string>
     <string name="bind_title">绑定新耳机</string>
     <string name="bind_scan">扫描 FreeClip</string>
     <string name="bind_empty">附近未发现 FreeClip 耳机</string>
@@ -61,6 +62,8 @@
     <string name="bind_c0">读取 C0</string>
     <string name="bind_register">云端登记</string>
     <string name="bind_complete">完成</string>
+    <string name="bind_key_roll">设置轮换密钥</string>
+    <string name="bind_success">已绑定 %1$s</string>
     <string name="permission_ble">请授予蓝牙所需权限。（PERMISSION_REQUIRED）</string>
     <string name="settings_title">设置</string>
     <string name="settings_session">云端会话</string>
@@ -95,6 +98,7 @@
     <string name="error_protocol">操作失败</string>
     <string name="error_refresh_input">请输入非负整数分钟</string>
     <string name="error_permission">请授予所需权限</string>
-    <string name="error_pairing_spec">配对规格缺少必要的报文字段</string>
+    <string name="error_key_roll_material">云端绑定已完成，蓝牙密钥设置仍需当前周期的轮换数据。</string>
+    <string name="error_unpair_nearby">云端解绑已完成，蓝牙解绑命令未获确认。</string>
     <string name="error_map">没有可打开地图的应用。（MAP_APP_MISSING）</string>
 </resources>

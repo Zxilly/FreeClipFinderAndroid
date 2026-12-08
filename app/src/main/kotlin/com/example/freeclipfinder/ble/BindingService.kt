@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.freeclipfinder.R
+import com.example.freeclipfinder.data.FinderRepository
 import com.example.freeclipfinder.data.PairingKey
 import com.example.freeclipfinder.protocol.*
 import dagger.hilt.android.AndroidEntryPoint
@@ -22,40 +23,51 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class BindingStep { CONNECT, C0, REGISTER, COMPLETE }
+enum class BindingStep { CONNECT, C0, REGISTER, KEY_ROLL, COMPLETE }
 
 sealed interface BindingState {
   data object Idle : BindingState
   data class Running(val step: BindingStep) : BindingState
   data class Failed(val step: BindingStep, val error: Exception) : BindingState
+  data class Complete(val name: String) : BindingState
 }
 
 @Singleton
 class BindingController @Inject constructor(
   @param:ApplicationContext private val context: Context,
   private val gatt: GattClient,
+  private val repository: FinderRepository,
 ) {
   private val mutableState = MutableStateFlow<BindingState>(BindingState.Idle)
   val state = mutableState.asStateFlow()
 
-  fun start(address: String) {
+  fun start(earbud: Earbud) {
     if (mutableState.value is BindingState.Running) return
     mutableState.value = BindingState.Running(BindingStep.CONNECT)
     try {
-      ContextCompat.startForegroundService(context, Intent(context, BindingService::class.java).putExtra(ADDRESS, address))
+      ContextCompat.startForegroundService(context,
+        Intent(context, BindingService::class.java).putExtra(ADDRESS, earbud.address).putExtra(NAME, earbud.name))
     } catch (error: Exception) {
       fail(error)
     }
   }
 
-  suspend fun pair(address: String) {
+  fun cancel() {
+    if (mutableState.value is BindingState.Running) context.stopService(Intent(context, BindingService::class.java))
+  }
+
+  suspend fun pair(address: String, name: String) {
     try {
-      gatt.use(address) {
-        mutableState.value = BindingState.Running(BindingStep.C0)
-        // SPEC §7 does not define the connectAuth payload carrying ephY or the C0 command/offsets.
-        // Stop before sending an undocumented command or writing any cloud pairing state.
-        throw ProtocolException("PAIRING_WIRE_UNSPECIFIED", Problem.FORMAT, "§7 C0/C2/C3/C4C5")
+      val records = gatt.use(address) { link ->
+        repository.pair(link, address, name) { step ->
+          mutableState.value = BindingState.Running(when (step) {
+            PairingStage.C0 -> BindingStep.C0
+            PairingStage.REGISTER -> BindingStep.REGISTER
+            PairingStage.KEY_ROLL -> BindingStep.KEY_ROLL
+          })
+        }
       }
+      mutableState.value = BindingState.Complete(records.first().displayName)
     } catch (cancelled: CancellationException) {
       mutableState.value = BindingState.Idle
       throw cancelled
@@ -70,23 +82,31 @@ class BindingController @Inject constructor(
   }
 
   suspend fun sound(key: PairingKey, stop: Boolean) {
-    val crypto = PairingCrypto()
-    val period = PairingCrypto.period(System.currentTimeMillis(), key.bindTime)
-    val longKey = crypto.longKey(key.mkTO, key.fid, key.n, key.r, period)
-    try {
-      val request = if (stop) BleCommands.STOP_SOUND else BleCommands.START_SOUND
-      val tlvs = BleFrames.encodeTlvs(listOf(Tlv(BleCommands.REQUEST_TLV, byteArrayOf(request.toByte()))))
-      val payload = crypto.gcm(longKey, tlvs, null)
-      gatt.use(key.mac) { link ->
-        val response = link.exchange(BleCommands.CMD_COMMON_REPLY, payload, encrypted = true)
-        BleFrames.success(crypto.openGcm(longKey, response, null))
+    command(key, if (stop) BleCommands.STOP_SOUND else BleCommands.START_SOUND)
+  }
+
+  suspend fun unpairNearby(key: PairingKey) {
+    withTimeoutOrNull(8_000) { command(key, BleCommands.UNPAIR) }
+      ?: throw ProtocolException("BLE_TIMEOUT", Problem.OFFLINE)
+  }
+
+  private suspend fun command(key: PairingKey, command: Int) = withContext(Dispatchers.IO) {
+    gatt.use(key.mac) { link ->
+      val period = PairingCrypto.period(System.currentTimeMillis(), key.pairingTime)
+      val ltk = PairingCrypto().longKey(key.mkTO, key.fid, key.n, key.r, period)
+      try {
+        val payload = BleFrames.encodeTlvs(listOf(Tlv(BleCommands.REQUEST_TLV, byteArrayOf(command.toByte()))))
+        link.exchange(command, payload, ltk)
+      } finally {
+        ltk.fill(0)
       }
-    } finally {
-      longKey.fill(0)
     }
   }
 
-  companion object { const val ADDRESS = "address" }
+  companion object {
+    const val ADDRESS = "address"
+    const val NAME = "name"
+  }
 }
 
 @AndroidEntryPoint
@@ -100,6 +120,7 @@ class BindingService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (operation?.isActive == true) return START_NOT_STICKY
     val address = intent?.getStringExtra(BindingController.ADDRESS)
+    val name = intent?.getStringExtra(BindingController.NAME).orEmpty()
     try {
       val manager = getSystemService(NotificationManager::class.java)
       if (Build.VERSION.SDK_INT >= 26) {
@@ -118,7 +139,7 @@ class BindingService : Service() {
       } else {
         operation = scope.launch {
           try {
-            controller.pair(address)
+            controller.pair(address, name)
           } finally {
             stopSelf(startId)
           }

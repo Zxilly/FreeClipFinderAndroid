@@ -1,13 +1,17 @@
 package com.example.freeclipfinder.protocol
 
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class NetworkIdentity(val aaid: String, val deviceId: String, val model: String, val token: String)
-class ServerKeys(val version: String, val encryption: ByteArray, val signing: ByteArray, val nonce: ByteArray)
+class ServerKeys(val version: String, val encryption: ByteArray, val signing: ByteArray, val nonce: ByteArray? = null)
+class PairingPreparation(
+  val message: ByteArray, val timestamp: Long, val productId: String, val fid: String, val displayName: String,
+)
 
 class FindNetworkApi(
   private val transport: WireTransport,
@@ -27,11 +31,18 @@ class FindNetworkApi(
     val key = entries.maxWithOrNull { left, right -> compareVersions(left.required("version"), right.required("version")) }
       ?: malformed("server_pub_key/list")
     return ServerKeys(key.required("version"), wireHex(key.required("encPubKey"), "encPubKey", 32),
-      wireHex(key.required("signPubKey"), "signPubKey", 65), wireHex(key.required("nonce"), "nonce", 32))
+      wireHex(key.required("signPubKey"), "signPubKey", 65), key.text("nonce")?.let { wireHex(it, "nonce", 32) })
   }
 
-  suspend fun prepare(sessionId: String, pubVersion: String, ciphertext: ByteArray): ByteArray =
-    pairingResult(post("tag/pairing/preparation", body(Preparation(sessionId, pubVersion, ciphertext.toHex()))))
+  suspend fun prepare(sessionId: String, pubVersion: String, ciphertext: ByteArray): PairingPreparation {
+    val result = post("tag/pairing/preparation", body(Preparation(sessionId, pubVersion, ciphertext.toHex())))
+      .objectValue() ?: malformed("preparation.result")
+    return PairingPreparation(
+      wireHex(result.required("pairingMsg"), "pairingMsg"),
+      result.text("timestamp")?.toLongOrNull()?.takeIf { it >= 0 } ?: malformed("timestamp"),
+      result.required("prodId"), result.required("fid"), result.text("displayName").orEmpty(),
+    )
+  }
 
   suspend fun complete(sessionId: String, c5: ByteArray) {
     require(c5.size == PairingCrypto.C5_LEN)
@@ -39,13 +50,17 @@ class FindNetworkApi(
   }
 
   suspend fun end(sessionId: String, bindTime: Long): Long {
-    val payload = body(End(sessionId, bindTime))
+    val payload = body(End(sessionId, bindTime, 0))
     return try {
       endResult(post("tag/pairing/end", payload))
     } catch (error: Exception) {
-      if (error !is IOException && (error !is ProtocolException || error.problem != Problem.NETWORK)) throw error
+      if (error is CancellationException || error !is IOException && error !is ProtocolException) throw error
       endResult(post("tag/pairing/end", payload))
     }
+  }
+
+  suspend fun closePairing(sessionId: String, bindTime: Long, cancelled: Boolean) {
+    post("tag/pairing/end", body(End(sessionId, bindTime, if (cancelled) 1 else 2)))
   }
 
   suspend fun unpair(fid: String) {
@@ -55,11 +70,8 @@ class FindNetworkApi(
   suspend fun devices(): JsonElement? = post("tag/user/devlist", buildJsonObject {})
   suspend fun serialNumbers(): JsonElement? = post("devicesync/user/snlist", buildJsonObject {})
 
-  private fun pairingResult(result: JsonElement?): ByteArray =
-    wireHex(result.objectValue()?.required("pairingMsg") ?: malformed("pairingMsg"), "pairingMsg")
-
   private fun endResult(result: JsonElement?): Long =
-    result.objectValue()?.text("bindTime")?.toLongOrNull() ?: malformed("bindTime")
+    result.objectValue()?.text("bindTime")?.toLongOrNull()?.takeIf { it > 0 } ?: malformed("bindTime")
 
   private suspend fun post(endpoint: String, body: JsonObject, allowUnpaired: Boolean = false): JsonElement? {
     val identity = identity()
@@ -110,7 +122,7 @@ class FindNetworkApi(
     @SerialName("pairingMsg") val pairingMsg: String,
   )
   @Serializable private class Completion(@SerialName("sessionId") val sessionId: String, @SerialName("pairingMsg") val pairingMsg: String)
-  @Serializable private class End(@SerialName("sessionId") val sessionId: String, @SerialName("bindTime") val bindTime: Long, @SerialName("event") val event: Int = 0)
+  @Serializable private class End(@SerialName("sessionId") val sessionId: String, @SerialName("bindTime") val bindTime: Long, @SerialName("event") val event: Int)
   @Serializable private class Unpair(@SerialName("sn") val fid: String)
 
   companion object {

@@ -64,8 +64,9 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
     return adapter
   }
 
-  class Link : Closeable {
+  class Link : Closeable, PairingLink {
     private val sequence = BleSequence()
+    private val crypto = PairingCrypto()
     private var connection: BluetoothGatt? = null
     private lateinit var writer: BluetoothGattCharacteristic
     private val services = CompletableDeferred<BluetoothGattService>()
@@ -128,23 +129,37 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
       if (status != BluetoothGatt.GATT_SUCCESS) throw ProtocolException("GATT_SUBSCRIBE_$status", Problem.OFFLINE)
     }
 
-    suspend fun exchange(command: Int, payload: ByteArray, flags: Int = 0, encrypted: Boolean = false): ByteArray {
-      val packet = BleFrame(sequence.next(), command, flags, payload)
-      for (chunk in BleFrames.chunks(packet, mtu, encrypted)) {
+    override suspend fun send(command: Int, payload: ByteArray, key: ByteArray) {
+      writeCommand(command, payload, key)
+    }
+
+    override suspend fun exchange(command: Int, payload: ByteArray, key: ByteArray?): ByteArray {
+      writeCommand(command, payload, key)
+      val expected = if (key == null) command else BleCommands.RECEIVE_RESULT
+      return waitFor("BLE_REPLY_TIMEOUT") {
+        val assembler = BleFrameAssembler()
+        var result: ByteArray? = null
+        while (result == null) {
+          val response = assembler.accept(notifications.receive()) ?: continue
+          if (response.command != expected) continue
+          val plain = BleFrames.open(response, crypto, key)
+          if (key != null) {
+            val reply = BleFrames.result(plain)
+            if (reply.source != command) continue
+            BleFrames.checkResult(reply.code)
+          }
+          result = plain
+        }
+        result
+      }
+    }
+
+    private suspend fun writeCommand(command: Int, payload: ByteArray, key: ByteArray?) {
+      val packet = BleFrames.seal(sequence.next(), command, payload, crypto, key)
+      for (chunk in BleFrames.chunks(packet, mtu, sequence::next)) {
         if (!write(checkNotNull(connection), chunk)) throw ProtocolException("GATT_WRITE", Problem.OFFLINE)
         val status = waitFor("GATT_WRITE_TIMEOUT") { writes.receive() }
         if (status != BluetoothGatt.GATT_SUCCESS) throw ProtocolException("GATT_WRITE_$status", Problem.OFFLINE)
-      }
-      return waitFor("BLE_REPLY_TIMEOUT") {
-        var response: BleFrame
-        do {
-          response = try {
-            BleFrames.decode(notifications.receive())
-          } catch (error: ProtocolException) {
-            throw ProtocolException(error.code, Problem.OFFLINE, error.detail)
-          }
-        } while (response.command != command)
-        response.payload
       }
     }
 

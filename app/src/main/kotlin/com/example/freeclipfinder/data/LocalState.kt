@@ -9,6 +9,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.freeclipfinder.protocol.CookieRecord
 import com.example.freeclipfinder.protocol.LoginThrottle
+import com.example.freeclipfinder.protocol.ServerKeys
 import com.example.freeclipfinder.protocol.WireRandom
 import com.example.freeclipfinder.protocol.toHex
 import com.example.freeclipfinder.protocol.wireJson
@@ -65,6 +66,15 @@ class LocalState @Inject constructor(
     return NetworkIds(data[AAID]!!, data[UDID]!!)
   }
 
+  suspend fun saveServerKeys(fnVersion: String, keys: ServerKeys) {
+    context.settings.edit {
+      it[SERVER_KEY_VERSION] = fnVersion
+      it[SERVER_KEY_PUBLIC_VERSION] = keys.version
+      it[SERVER_KEY_ENCRYPTION] = keys.encryption.toHex()
+      it[SERVER_KEY_SIGNING] = keys.signing.toHex()
+    }
+  }
+
   suspend fun reserveLogin(account: String, now: Long): Boolean {
     val id = MessageDigest.getInstance("SHA-256").digest(account.encodeToByteArray()).toHex()
     var reserved = false
@@ -106,6 +116,10 @@ class LocalState @Inject constructor(
     private val UDID = stringPreferencesKey("udid")
     private val ATTEMPTS = stringPreferencesKey("login_attempts")
     private val ACCESS_TOKEN = stringPreferencesKey("encrypted_access_token")
+    private val SERVER_KEY_VERSION = stringPreferencesKey("find_network_version")
+    private val SERVER_KEY_PUBLIC_VERSION = stringPreferencesKey("server_pub_version")
+    private val SERVER_KEY_ENCRYPTION = stringPreferencesKey("server_pub_encryption")
+    private val SERVER_KEY_SIGNING = stringPreferencesKey("server_pub_signing")
   }
 }
 

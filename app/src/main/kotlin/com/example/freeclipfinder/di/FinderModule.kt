@@ -26,7 +26,8 @@ object FinderModule {
 
   @Provides @Singleton
   fun database(@ApplicationContext context: Context): PairingDatabase =
-    Room.databaseBuilder(context, PairingDatabase::class.java, "pairing-keys.db").build()
+    Room.databaseBuilder(context, PairingDatabase::class.java, "pairing-keys.db")
+      .addMigrations(PairingDatabase.MIGRATION_1_2).build()
 
   @Provides fun keys(database: PairingDatabase) = database.keys()
 }

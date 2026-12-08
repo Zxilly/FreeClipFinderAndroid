@@ -3,6 +3,8 @@ package com.example.freeclipfinder.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.freeclipfinder.ble.BindingController
+import com.example.freeclipfinder.ble.BindingState
+import com.example.freeclipfinder.ble.BindingStep
 import com.example.freeclipfinder.ble.Earbud
 import com.example.freeclipfinder.ble.GattClient
 import com.example.freeclipfinder.data.FinderRepository
@@ -72,6 +74,11 @@ class FinderViewModel @Inject constructor(
   private val cooldowns = mutableMapOf<String, Job>()
 
   init {
+    viewModelScope.launch {
+      bindingState.collect { state ->
+        if (state is BindingState.Complete || state is BindingState.Failed && state.step == BindingStep.KEY_ROLL) refreshDevices()
+      }
+    }
     viewModelScope.launch {
       try {
         updateSettings()
@@ -197,7 +204,11 @@ class FinderViewModel @Inject constructor(
 
   fun ring(entry: DeviceEntry, stop: Boolean, near: Boolean) = detailAction(entry) {
     if (near) {
-      val key = repository.pairedKeys(entry).firstOrNull() ?: throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
+      val pairing = repository.pairedKeys(entry)
+      val key = pairing.firstOrNull { it.fid == entry.device.id || it.fid == entry.device.sn }
+        ?: pairing.firstOrNull { it.fid == it.sn }
+        ?: pairing.firstOrNull()
+        ?: throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
       binding.sound(key, stop)
     } else {
       try {
@@ -208,12 +219,20 @@ class FinderViewModel @Inject constructor(
     }
   }
 
-  fun unpair(entry: DeviceEntry, fid: String) = detailAction(entry) {
+  fun unpair(entry: DeviceEntry, fid: String, nearby: Boolean) = detailAction(entry) {
     val key = repository.pairedKeys(entry).firstOrNull { it.fid == fid }
       ?: throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
     repository.unpair(key)
     refreshKeys(entry)
     refreshDevices()
+    if (nearby) try {
+      binding.unpairNearby(key)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (error: Exception) {
+      val cause = asProtocol(error)
+      throw ProtocolException("BLE_UNPAIR_" + cause.code, cause.problem, cause.detail)
+    }
   }
 
   private suspend fun refreshKeys(entry: DeviceEntry) {
@@ -264,10 +283,12 @@ class FinderViewModel @Inject constructor(
     mutableUi.update { if (it.scan is UiState.Loading) it.copy(scan = UiState.Idle) else it }
   }
 
-  fun bind(address: String) {
+  fun bind(earbud: Earbud) {
     stopScan()
-    binding.start(address)
+    binding.start(earbud)
   }
+
+  fun cancelBinding() = binding.cancel()
 
   private suspend fun perform(set: (UiState<Unit>) -> Unit, operation: suspend () -> Unit) {
     set(UiState.Loading)

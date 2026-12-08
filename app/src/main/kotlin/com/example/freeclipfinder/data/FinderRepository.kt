@@ -24,7 +24,7 @@ class FinderRepository @Inject constructor(
   private val portal by lazy {
     PortalApi(RetrofitWire(servers.portal, "application/json;charset=UTF-8", cookies), cookies, servers.portal.removeSuffix("/"))
   }
-  val network = FindNetworkApi(
+  private val network = FindNetworkApi(
     RetrofitWire(servers.network, "application/json; charset=UTF-8"),
     {
       val localIds = local.networkIds()
@@ -91,15 +91,45 @@ class FinderRepository @Inject constructor(
   suspend fun heartbeat() = portalOperation { portal.heartbeat() }
   fun ringRemainingMillis(entry: DeviceEntry): Long = portal.bellRemainingMillis(entry)
 
-  suspend fun pairedKeys(entry: DeviceEntry): List<PairingKey> = withContext(Dispatchers.IO) {
-    keys.forDevice(entry.device.id).ifEmpty {
-      entry.device.sn.takeIf(String::isNotBlank)?.let { keys.forDevice(it) }.orEmpty()
+  suspend fun pair(link: PairingLink, address: String, displayName: String, stage: (PairingStage) -> Unit): List<PairingRecord> =
+    session.withLock {
+      withContext(Dispatchers.IO) {
+        val ownerId = pairingOwner()
+        if (!local.hasToken()) throw ProtocolException("TOKEN_REQUIRED", Problem.TOKEN)
+        PairingHandshake(network).bind(link, displayName, local::saveServerKeys,
+          previousPairingTime = { uid, serial -> keys.previousPairingTime(uid, ownerId, serial) },
+          save = { paired ->
+            keys.put(paired.map { record ->
+              PairingKey(record.fid, record.serial, address, record.mkTO, record.nonce, record.random,
+                record.bindTime, record.pairingTime, record.productId, record.displayName, record.uid, record.keyP,
+                record.skc, record.mkOs, ownerId)
+            })
+          }, stage = stage)
+      }
+    }
+
+  suspend fun pairedKeys(entry: DeviceEntry): List<PairingKey> = session.withLock {
+    withContext(Dispatchers.IO) {
+      val ownerId = pairingOwner()
+      keys.forDevice(entry.device.id, ownerId).ifEmpty {
+        entry.device.sn.takeIf(String::isNotBlank)?.let { keys.forDevice(it, ownerId) }.orEmpty()
+      }
     }
   }
 
-  suspend fun unpair(key: PairingKey) {
-    network.unpair(key.fid)
-    keys.delete(key.fid)
+  suspend fun unpair(key: PairingKey) = session.withLock {
+    withContext(Dispatchers.IO) {
+      val ownerId = pairingOwner()
+      if (key.ownerId != null && key.ownerId != ownerId) throw ProtocolException("PAIRING_OWNER", Problem.ACCESS)
+      network.unpair(key.fid)
+      keys.delete(key.fid)
+    }
+  }
+
+  private fun pairingOwner(): String {
+    val fields = cookies.fields(portalBase)
+    if (!PortalCookies.valid(fields)) throw ProtocolException("990", Problem.REAUTH)
+    return fields.getValue("USER_ID")
   }
 
   private suspend fun <T> portalOperation(block: suspend () -> T): T = session.withLock {

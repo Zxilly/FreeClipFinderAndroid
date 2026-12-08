@@ -93,53 +93,114 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
     }
   }
 
-  fun c1(c0: ByteArray, uid: ByteArray): ByteArray {
-    require(c0.size == C0_LEN && uid.size == UID_LEN)
-    return c0 + uid
+  fun c1(nonce: ByteArray, y: ByteArray, c0: ByteArray): ByteArray {
+    require(nonce.size == NONCE_LEN && y.size == 32 && c0.size >= C0_LEN)
+    return nonce + y + c0
   }
 
   fun openC2(ephY: X25519KeyPair, packet: ByteArray, signingKey: ByteArray): VerifiedC2 {
-    if (packet.size < 32 + IV_LEN + TAG_LEN + UID_LEN + NONCE_LEN + S_LEN) malformed("C2")
+    if (packet.size < 32 + IV_LEN + TAG_LEN + C2_BASE + C2_PER_FID) malformed("C2")
     val z = packet.copyOfRange(0, 32)
     val shared = try {
       ephY.agree(z)
     } catch (_: IllegalStateException) {
       malformed("C2.Z")
     }
-    val wk1 = hkdf(shared, WORK_KEY_1.encodeToByteArray(), null, 16)
+    val wk1 = hkdf16(shared, WORK_KEY_1.encodeToByteArray())
     val plain = openGcm(wk1, packet.copyOfRange(32, packet.size), z)
-    if (plain.size < UID_LEN + NONCE_LEN + S_LEN) malformed("C2")
+    val records = plain.size - C2_BASE
+    if (records < C2_PER_FID || records % C2_PER_FID != 0) malformed("C2.n_fid")
+    val count = records / C2_PER_FID
     val message = plain.copyOfRange(0, plain.size - S_LEN)
     val signature = plain.copyOfRange(message.size, plain.size)
     if (!verify(signingKey, message, signature)) throw ProtocolException("C2_SIGNATURE", Problem.PROTOCOL)
-    return VerifiedC2(message, message.copyOfRange(0, UID_LEN), signature,
-      message.copyOfRange(message.size - NONCE_LEN, message.size), hkdf(shared, message, null, 16))
+    val fidStart = message.size - 64 - SN_LEN * count
+    val fids = List(count) { index ->
+      val offset = fidStart + SN_LEN * index
+      val bytes = message.copyOfRange(offset, offset + SN_LEN)
+      val fid = bytes.decodeToString()
+      if (fid.isBlank() || !fid.encodeToByteArray().contentEquals(bytes) || fid.any(Char::isISOControl)) malformed("C2.fid")
+      fid
+    }
+    if (fids.distinct().size != count) malformed("C2.fids")
+    val tagPublic = message.copyOfRange(fidStart - 32, fidStart)
+    val sharedYx = try {
+      ephY.agree(tagPublic)
+    } catch (_: IllegalStateException) {
+      malformed("C2.Xpub")
+    }
+    return VerifiedC2(message, message.copyOfRange(0, UID_LEN), signature, fids, tagPublic,
+      message.copyOfRange(message.size - NONCE_LEN, message.size), hkdf16(shared, message), sharedYx)
   }
 
-  fun c3(ephY: X25519KeyPair, tagPublic: ByteArray, bindBaseTime: Long, uid: ByteArray, s2: ByteArray, ephP: P224KeyPair): ByteArray {
-    require(uid.size == UID_LEN && s2.size == S_LEN && ephP.publicKey.size == PUBLIC_KEY_224)
-    val wkTO = hkdf(ephY.agree(tagPublic), WORK_KEY_2.encodeToByteArray(), null, 16)
-    return gcm(wkTO, le64(bindBaseTime) + uid + s2 + ephP.publicKey, ephY.publicKey)
+  fun masterTag(c2: VerifiedC2, fid: String, componentType: Int): ByteArray {
+    require(fid in c2.fids)
+    val salt = if (componentType == 1) c2.signed + fid.encodeToByteArray() else c2.signed
+    return hkdf16(c2.sharedYx, salt)
   }
 
-  fun openC4(master: ByteArray, fid: String, c4: ByteArray, nonce: ByteArray): ByteArray {
-    require(c4.size == C4_LEN || c4.size == C4_MIN_LEN)
+  fun c3(ephY: X25519KeyPair, c2: VerifiedC2, pairingTime: Long, ephP: P224KeyPair): ByteArray {
+    require(ephP.publicKey.size == PUBLIC_KEY_224)
+    val wkTO = hkdf16(c2.sharedYx, WORK_KEY_2.encodeToByteArray())
+    val origin = le64(pairingTime) + c2.signed + c2.signature + ephP.publicKey
+    val payload = gcm(wkTO, origin, ephY.publicKey) + ephY.publicKey
+    check(payload.size == C3_Y_LEN + (c2.fids.size - 1) * C2_PER_FID)
+    return payload
+  }
+
+  fun openC4C5(master: ByteArray, fid: String, fids: List<String>, envelope: ByteArray, nonce: ByteArray): VerifiedC4C5 {
     require(nonce.size == NONCE_LEN)
-    val key = hkdf(master, (fid + TAG_OWNER_PAIRING_VERIFY_KEY).encodeToByteArray(), null, 16)
-    val plain = openGcm(key, c4, nonce)
-    if (!plain.takeLast(2).toByteArray().contentEquals(byteArrayOf(0x30, 0x30))) {
+    if (envelope.size != c4c5Length(fids.size)) malformed("C4C5.length")
+    val c4End = envelope.size - C5_LEN
+    val key = hkdf16(master, (fid + TAG_OWNER_PAIRING_VERIFY_KEY).encodeToByteArray())
+    val plain = openGcm(key, envelope.copyOfRange(0, c4End), nonce)
+    val label = PAIRING_RESPONSE_M_TO_OWNER.encodeToByteArray()
+    if (!plain.copyOfRange(0, label.size).contentEquals(label)) malformed("C4.label")
+    val status = plain.size - fids.size * P224_RECORD_SIZE - 2
+    if (plain[status] != 0x30.toByte() || plain[status + 1] != 0x30.toByte()) {
       throw ProtocolException("C4_STATUS", Problem.PROTOCOL)
     }
-    return plain
+    if (fids.size > 1) {
+      val expected = fids.joinToString("").encodeToByteArray()
+      if (!plain.copyOfRange(label.size, status).contentEquals(expected)) malformed("C4.fids")
+    }
+    val keys = List(fids.size) { index ->
+      val start = status + 2 + index * P224_RECORD_SIZE
+      P224KeyPair(plain.copyOfRange(start + PUBLIC_KEY_224, start + P224_RECORD_SIZE),
+        plain.copyOfRange(start, start + PUBLIC_KEY_224))
+    }
+    return VerifiedC4C5(keys, envelope.copyOfRange(c4End, envelope.size))
   }
 
-  fun c5(c4c5: ByteArray, count: Int): ByteArray {
-    if (c4c5.size != c4c5Length(count)) malformed("C4C5.length")
-    return c4c5.copyOfRange(c4c5.size - C5_LEN, c4c5.size)
+  fun combine224(phone: P224KeyPair, accessory: P224KeyPair): P224KeyPair {
+    val domain = domain("secp224r1")
+    return try {
+      val phonePoint = domain.curve.decodePoint(phone.publicKey)
+      val tagPoint = domain.validatePublicPoint(domain.curve.decodePoint(accessory.publicKey))
+      val publicKey = domain.validatePublicPoint(phonePoint.add(tagPoint)).getEncoded(false)
+      val phoneScalar = domain.validatePrivateScalar(BigInteger(1, phone.privateKey))
+      val tagScalar = domain.validatePrivateScalar(BigInteger(1, accessory.privateKey))
+      val privateKey = domain.validatePrivateScalar(phoneScalar.add(tagScalar).mod(domain.n))
+      P224KeyPair(BigIntegers.asUnsignedByteArray(PRIVATE_KEY_224, privateKey), publicKey)
+    } catch (_: IllegalArgumentException) {
+      malformed("C4.P224")
+    }
   }
 
-  fun longKey(master: ByteArray, fid: String, n: ByteArray, r: ByteArray, period: Int): ByteArray =
-    hkdf(master, fid.encodeToByteArray() + n + r + LONG_PERIOD_KEY.encodeToByteArray() + le32(period), null, 16)
+  fun longKey(master: ByteArray, fid: String, n: ByteArray, r: ByteArray, period: Int): ByteArray {
+    require(master.size == 16 && n.size == NONCE_LEN && r.size == NONCE_LEN && period > 0)
+    val serial = fid.encodeToByteArray()
+    val label = LONG_PERIOD_KEY.encodeToByteArray()
+    var key = hkdf16(master, serial + n + r + label + le32(1))
+    for (index in 2..period) {
+      val previous = key
+      key = hkdf16(master, serial + previous + label + le32(index))
+      previous.fill(0)
+    }
+    return key
+  }
+
+  private fun hkdf16(ikm: ByteArray, salt: ByteArray) = hkdf(ikm, salt, null, 16)
 
   private fun crypt(encrypt: Boolean, key: ByteArray, data: ByteArray, aad: ByteArray?, iv: ByteArray): ByteArray {
     require(key.size == 16 && iv.size == IV_LEN)
@@ -174,6 +235,9 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
     const val IV_LEN = 16
     const val TAG_LEN = 16
     const val PERIOD_MS = 900_000L
+    private const val C2_BASE = 244
+    private const val C2_PER_FID = 151
+    private const val P224_RECORD_SIZE = PUBLIC_KEY_224 + PRIVATE_KEY_224
 
     const val WORK_KEY_1 = "workkey1"
     const val WORK_KEY_2 = "workkey2"
@@ -188,15 +252,25 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
     val keySizePrv get() = intArrayOf(28, 28, 32, 32, 32)
     fun c4c5Length(count: Int): Int {
       require(count > 0)
-      return (if (count > 1) 22 else 0) + C4_LEN + (count - 1) * C4_MIN_LEN + 32
+      return (if (count > 1) 22 else 0) + C4_LEN + (count - 1) * C4_MIN_LEN + 112
     }
 
-    fun period(now: Long, bindTime: Long): Int = (Math.floorDiv(now - bindTime, PERIOD_MS)).toInt()
+    fun period(now: Long, pairingTime: Long): Int {
+      val value = (now - pairingTime) / PERIOD_MS + 1
+      if (value !in 1..Int.MAX_VALUE.toLong()) malformed("pairingTime")
+      return value.toInt()
+    }
     fun bindBaseTime(now: Long, pairingTime: Long?) =
-      if (pairingTime == null) now else pairingTime + Math.floorDiv(now - pairingTime, PERIOD_MS) * PERIOD_MS
-    private fun le64(value: Long) = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(value).array()
-    private fun le32(value: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
+      if (pairingTime == null) now else pairingTime + (now - pairingTime) / PERIOD_MS * PERIOD_MS
   }
 }
 
-class VerifiedC2(val signed: ByteArray, val uid: ByteArray, val signature: ByteArray, val random: ByteArray, val masterOs: ByteArray)
+class VerifiedC2(
+  val signed: ByteArray, val uid: ByteArray, val signature: ByteArray, val fids: List<String>,
+  val tagPublic: ByteArray, val random: ByteArray, val masterOs: ByteArray, internal val sharedYx: ByteArray,
+)
+
+class VerifiedC4C5(val keys: List<P224KeyPair>, val c5: ByteArray)
+
+internal fun le64(value: Long) = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(value).array()
+internal fun le32(value: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()

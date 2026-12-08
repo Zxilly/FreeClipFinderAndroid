@@ -78,12 +78,12 @@ private fun Feedback(state: UiState<*>, done: Int? = null) {
 @Composable
 private fun errorText(error: ProtocolException): String {
   val message = when (error.code) {
-    "PAIRING_WIRE_UNSPECIFIED" -> R.string.error_pairing_spec
+    "KEY_ROLL_MATERIAL_REQUIRED" -> R.string.error_key_roll_material
     "LOGIN_INPUT" -> R.string.error_login_input
     "TOKEN_REQUIRED" -> R.string.error_token_required
     "REFRESH_INPUT" -> R.string.error_refresh_input
     "PERMISSION_REQUIRED" -> R.string.error_permission
-    else -> when (error.problem) {
+    else -> if (error.code.startsWith("BLE_UNPAIR_")) R.string.error_unpair_nearby else when (error.problem) {
       Problem.LOGIN -> R.string.error_login
       Problem.REAUTH -> R.string.error_session
       Problem.VERIFICATION -> R.string.error_verification
@@ -292,8 +292,17 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: FinderView
       Feedback(state.actions)
       if (permission.denied) Text(stringResource(R.string.permission_ble), color = MaterialTheme.colorScheme.error)
       unpair?.let { fid ->
+        var nearby by remember(fid) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { unpair = null }, title = { Text(stringResource(R.string.unpair_title)) },
-          confirmButton = { TextButton(onClick = { unpair = null; model.unpair(entry, fid) }) { Text(stringResource(R.string.unpair_confirm)) } },
+          text = { Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(nearby, onCheckedChange = { nearby = it })
+            Text(stringResource(R.string.unpair_nearby))
+          } },
+          confirmButton = { TextButton(onClick = {
+            unpair = null
+            if (nearby) permission.request { model.unpair(entry, fid, nearby = true) }
+            else model.unpair(entry, fid, nearby = false)
+          }) { Text(stringResource(R.string.unpair_confirm)) } },
           dismissButton = { TextButton(onClick = { unpair = null }) { Text(stringResource(R.string.cancel)) } })
       }
     }
@@ -345,7 +354,7 @@ fun BindScreen(ui: FinderUi, state: BindingState, model: FinderViewModel, back: 
   var pending by remember { mutableStateOf<Earbud?>(null) }
   val context = LocalContext.current
   val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-    pending?.let { model.bind(it.address) }
+    pending?.let(model::bind)
     pending = null
   }
   val running = state is BindingState.Running
@@ -369,7 +378,7 @@ fun BindScreen(ui: FinderUi, state: BindingState, model: FinderViewModel, back: 
                 if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                   pending = earbud
                   notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else model.bind(earbud.address)
+                } else model.bind(earbud)
               }
             }) { Text(stringResource(R.string.bind_connect)) }
           }
@@ -379,6 +388,7 @@ fun BindScreen(ui: FinderUi, state: BindingState, model: FinderViewModel, back: 
         BindingState.Idle -> null
         is BindingState.Running -> state.step
         is BindingState.Failed -> state.step
+        is BindingState.Complete -> BindingStep.COMPLETE
       }
       if (current != null) Panel {
         for (step in BindingStep.entries) {
@@ -386,13 +396,18 @@ fun BindScreen(ui: FinderUi, state: BindingState, model: FinderViewModel, back: 
             BindingStep.CONNECT -> R.string.bind_connect
             BindingStep.C0 -> R.string.bind_c0
             BindingStep.REGISTER -> R.string.bind_register
+            BindingStep.KEY_ROLL -> R.string.bind_key_roll
             BindingStep.COMPLETE -> R.string.bind_complete
           })
           Text(label, color = if (step == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (step == current) FontWeight.Bold else FontWeight.Normal)
         }
-        if (state is BindingState.Running) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (state is BindingState.Running) {
+          LinearProgressIndicator(Modifier.fillMaxWidth())
+          TextButton(onClick = model::cancelBinding) { Text(stringResource(R.string.cancel)) }
+        }
         if (state is BindingState.Failed) Text(errorText(asProtocol(state.error)), color = MaterialTheme.colorScheme.error)
+        if (state is BindingState.Complete) Text(stringResource(R.string.bind_success, state.name))
       }
     }
   }

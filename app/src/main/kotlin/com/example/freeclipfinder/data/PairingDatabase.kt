@@ -3,6 +3,8 @@ package com.example.freeclipfinder.data
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.freeclipfinder.protocol.fromHex
 import com.example.freeclipfinder.protocol.toHex
 import java.security.KeyStore
@@ -13,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.inject.Inject
 import javax.inject.Singleton
 
-@Entity(tableName = "pairing_keys", indices = [Index("sn"), Index("mac")])
+@Entity(tableName = "pairing_keys", indices = [Index("sn"), Index("mac"), Index("uid")])
 data class PairingKeyEntity(
   @PrimaryKey val fid: String,
   val sn: String,
@@ -25,39 +27,68 @@ data class PairingKeyEntity(
   val pairingTime: Long,
   val productId: String,
   val displayName: String,
+  val uid: String? = null,
+  val keyP: String? = null,
+  val skc: String? = null,
+  val mkOs: String? = null,
+  val ownerId: String? = null,
 )
 
 @Dao
 interface PairingKeyDao {
   @Upsert suspend fun put(rows: List<PairingKeyEntity>)
-  @Query("SELECT * FROM pairing_keys WHERE fid = :id OR sn = :id ORDER BY fid") suspend fun byId(id: String): List<PairingKeyEntity>
+  @Query("SELECT * FROM pairing_keys WHERE (fid = :id OR sn = :id) AND (ownerId = :ownerId OR ownerId IS NULL) ORDER BY fid")
+  suspend fun byId(id: String, ownerId: String): List<PairingKeyEntity>
+  @Query("SELECT pairingTime FROM pairing_keys WHERE uid = :uid AND ownerId = :ownerId AND sn != :serial ORDER BY pairingTime, fid LIMIT 1")
+  suspend fun previousPairingTime(uid: String, ownerId: String, serial: String): Long?
   @Query("SELECT * FROM pairing_keys ORDER BY pairingTime, fid") suspend fun all(): List<PairingKeyEntity>
   @Query("DELETE FROM pairing_keys WHERE fid = :fid") suspend fun delete(fid: String)
 }
 
-@Database(entities = [PairingKeyEntity::class], version = 1, exportSchema = false)
+@Database(entities = [PairingKeyEntity::class], version = 2, exportSchema = false)
 abstract class PairingDatabase : RoomDatabase() {
   abstract fun keys(): PairingKeyDao
+
+  companion object {
+    val MIGRATION_1_2 = object : Migration(1, 2) {
+      override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE pairing_keys ADD COLUMN uid TEXT")
+        db.execSQL("ALTER TABLE pairing_keys ADD COLUMN keyP TEXT")
+        db.execSQL("ALTER TABLE pairing_keys ADD COLUMN skc TEXT")
+        db.execSQL("ALTER TABLE pairing_keys ADD COLUMN mkOs TEXT")
+        db.execSQL("ALTER TABLE pairing_keys ADD COLUMN ownerId TEXT")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_pairing_keys_uid ON pairing_keys (uid)")
+      }
+    }
+  }
 }
 
 class PairingKey(
   val fid: String, val sn: String, val mac: String, val mkTO: ByteArray, val n: ByteArray, val r: ByteArray,
   val bindTime: Long, val pairingTime: Long, val productId: String, val displayName: String,
+  val uid: ByteArray? = null, val keyP: ByteArray? = null, val skc: ByteArray? = null,
+  val mkOs: ByteArray? = null, val ownerId: String? = null,
 )
 
 @Singleton
 class PairingKeys @Inject constructor(private val dao: PairingKeyDao, private val cipher: LocalSecretCipher) {
-  suspend fun forDevice(seq: String): List<PairingKey> = dao.byId(seq).map(::decrypt)
+  suspend fun forDevice(id: String, ownerId: String): List<PairingKey> = dao.byId(id, ownerId).map(::decrypt)
+  suspend fun previousPairingTime(uid: ByteArray, ownerId: String, serial: String): Long? =
+    dao.previousPairingTime(uid.toHex(), ownerId, serial)
   suspend fun delete(fid: String) = dao.delete(fid)
   suspend fun put(values: List<PairingKey>) = dao.put(values.map { key ->
     PairingKeyEntity(key.fid, key.sn, key.mac,
       cipher.encrypt(key.fid, "mkTO", key.mkTO), cipher.encrypt(key.fid, "n", key.n),
-      cipher.encrypt(key.fid, "r", key.r), key.bindTime, key.pairingTime, key.productId, key.displayName)
+      cipher.encrypt(key.fid, "r", key.r), key.bindTime, key.pairingTime, key.productId, key.displayName,
+      key.uid?.toHex(), key.keyP?.let { cipher.encrypt(key.fid, "keyP", it) },
+      key.skc?.let { cipher.encrypt(key.fid, "skc", it) }, key.mkOs?.let { cipher.encrypt(key.fid, "mkOs", it) }, key.ownerId)
   })
 
   private fun decrypt(row: PairingKeyEntity) = PairingKey(row.fid, row.sn, row.mac,
     cipher.decrypt(row.fid, "mkTO", row.mkTO), cipher.decrypt(row.fid, "n", row.n), cipher.decrypt(row.fid, "r", row.r),
-    row.bindTime, row.pairingTime, row.productId, row.displayName)
+    row.bindTime, row.pairingTime, row.productId, row.displayName,
+    row.uid?.fromHex(), row.keyP?.let { cipher.decrypt(row.fid, "keyP", it) },
+    row.skc?.let { cipher.decrypt(row.fid, "skc", it) }, row.mkOs?.let { cipher.decrypt(row.fid, "mkOs", it) }, row.ownerId)
 }
 
 @Singleton

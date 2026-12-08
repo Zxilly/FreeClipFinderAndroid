@@ -1,15 +1,6 @@
 package com.example.freeclipfinder.protocol
 
-import java.math.BigInteger
-import java.security.MessageDigest
 import java.security.SecureRandom
-import org.bouncycastle.asn1.sec.SECNamedCurves
-import org.bouncycastle.crypto.digests.SHA256Digest
-import org.bouncycastle.crypto.params.ECDomainParameters
-import org.bouncycastle.crypto.params.ECPrivateKeyParameters
-import org.bouncycastle.crypto.signers.ECDSASigner
-import org.bouncycastle.crypto.signers.HMacDSAKCalculator
-import org.bouncycastle.util.BigIntegers
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -38,9 +29,6 @@ class PairingCryptoTest {
       PairingCrypto.WORK_KEY_2 to "621c6f5b53426ce91c3db28f539dbb36",
       ("fid" + PairingCrypto.TAG_OWNER_PAIRING_VERIFY_KEY) to "48ec155df7ffe90fa8e5268bdd23fac6")
     salts.forEach { (salt, expected) -> assertEquals(expected, crypto.hkdf(shared, salt.encodeToByteArray(), null, 16).toHex()) }
-    val key = crypto.longKey(shared, "fid", byteArrayOf(1, 2), byteArrayOf(3, 4), 513)
-    assertEquals("5ea0c3afdcafa6d5764fe2225a536b65", key.toHex())
-    assertEquals(1, PairingCrypto.period(900_010, 10))
     assertEquals(900_010, PairingCrypto.bindBaseTime(999_999, 10))
   }
 
@@ -61,61 +49,94 @@ class PairingCryptoTest {
     assertThrows(ProtocolException::class.java) { crypto.openGcm(key, envelope, aad) }
   }
 
-  @Test fun pairingSpecifiedSlicesAndSizes() {
-    val c0 = ByteArray(262) { it.toByte() }
-    val uid = ByteArray(20) { (it + 10).toByte() }
-    assertEquals(PairingCrypto.C0_LEN, c0.size)
-    val c1 = crypto.c1(c0, uid)
-    assertArrayEquals(c0, c1.copyOfRange(0, 262))
-    assertArrayEquals(uid, c1.copyOfRange(262, 282))
+  @Test fun c1C2AndC3UseTheSignedValueAndExactOffsets() {
+    val c0 = ByteArray(263) { it.toByte() }
+    val nonce = PairingFixture.nonce
     val y = crypto.x25519(ByteArray(32) { (it + 4).toByte() })
     val z = crypto.x25519(ByteArray(32) { (it + 56).toByte() })
     val tag = crypto.x25519(ByteArray(32) { (it + 91).toByte() })
-    val random = ByteArray(32) { (it + 11).toByte() }
-    val signed = uid + ByteArray(151) + random
-    val (signPub, signature) = signature(signed)
-    val wk1 = crypto.hkdf(z.agree(y.publicKey), "workkey1".encodeToByteArray(), null, 16)
-    val packet = z.publicKey + crypto.gcm(wk1, signed + signature, z.publicKey)
-    val c2 = crypto.openC2(y, packet, signPub)
-    assertArrayEquals(uid, c2.uid)
-    assertArrayEquals(random, c2.random)
-    assertArrayEquals(signature, c2.signature)
-    assertArrayEquals(crypto.hkdf(z.agree(y.publicKey), signed, null, 16), c2.masterOs)
+    val c1 = crypto.c1(nonce, y.publicKey, c0)
+    assertArrayEquals(nonce, c1.copyOfRange(0, 32))
+    assertArrayEquals(y.publicKey, c1.copyOfRange(32, 64))
+    assertArrayEquals(c0, c1.copyOfRange(64, 327))
+    assertThrows(IllegalArgumentException::class.java) { crypto.c1(nonce, y.publicKey, ByteArray(261)) }
+
     val p224 = crypto.p224()
     assertEquals(28, p224.privateKey.size)
     assertEquals(57, p224.publicKey.size)
-    val c3 = crypto.c3(y, tag.publicKey, 0x0102030405060708L, c2.uid, c2.signature, p224)
-    assertEquals(181, c3.size)
-    assertEquals(524, PairingCrypto.C3_Y_LEN)
-    val wk2 = crypto.hkdf(tag.agree(y.publicKey), "workkey2".encodeToByteArray(), null, 16)
-    val origin = crypto.openGcm(wk2, c3, y.publicKey)
-    assertEquals("0807060504030201", origin.copyOfRange(0, 8).toHex())
-    assertArrayEquals(uid, origin.copyOfRange(8, 28))
-    assertArrayEquals(signature, origin.copyOfRange(28, 92))
-    assertArrayEquals(p224.publicKey, origin.copyOfRange(92, 149))
-    val master = ByteArray(16) { (it + 8).toByte() }
-    val nonce = ByteArray(32) { (it + 13).toByte() }
-    val vk = crypto.hkdf(master, "fidTagOwnerPairingVerifyKey".encodeToByteArray(), null, 16)
-    for (c4size in listOf(107, 110)) {
-      val clear = ByteArray(c4size - 34) + "00".encodeToByteArray()
-      val c4 = crypto.gcm(vk, clear, nonce)
-      assertEquals(c4size, c4.size)
-      assertArrayEquals(clear, crypto.openC4(master, "fid", c4, nonce))
+    for (count in 1..2) {
+      val fids = PairingFixture.fids.take(count)
+      val signed = PairingFixture.signedC2(tag.publicKey, fids)
+      val signature = PairingFixture.sign(signed)
+      val packet = PairingFixture.c2(crypto, z, y.publicKey, signed, signature)
+      val c2 = crypto.openC2(y, packet, PairingFixture.signPublic)
+      assertEquals(244 + 151 * count, c2.signed.size + c2.signature.size)
+      assertArrayEquals(signed, c2.signed)
+      assertArrayEquals(PairingFixture.uid, c2.uid)
+      assertArrayEquals(signature, c2.signature)
+      assertEquals(fids, c2.fids)
+      assertArrayEquals(tag.publicKey, c2.tagPublic)
+      assertArrayEquals(PairingFixture.r, c2.random)
+      assertArrayEquals(crypto.hkdf(z.agree(y.publicKey), signed, null, 16), c2.masterOs)
+      val shared = tag.agree(y.publicKey)
+      val fid = fids.last()
+      assertArrayEquals(crypto.hkdf(shared, signed + fid.encodeToByteArray(), null, 16), crypto.masterTag(c2, fid, 1))
+      assertArrayEquals(crypto.hkdf(shared, signed, null, 16), crypto.masterTag(c2, fid, 0))
+      val c3y = crypto.c3(y, c2, 0x0102030405060708L, p224)
+      assertEquals(524 + (count - 1) * 151, c3y.size)
+      assertArrayEquals(y.publicKey, c3y.takeLast(32).toByteArray())
+      val wk2 = crypto.hkdf(shared, "workkey2".encodeToByteArray(), null, 16)
+      val origin = crypto.openGcm(wk2, c3y.copyOf(c3y.size - 32), y.publicKey)
+      assertEquals(8 + signed.size + 64 + 57, origin.size)
+      assertEquals("0807060504030201", origin.copyOfRange(0, 8).toHex())
+      assertArrayEquals(signed, origin.copyOfRange(8, 8 + signed.size))
+      assertArrayEquals(signature, origin.copyOfRange(8 + signed.size, origin.size - 57))
+      assertArrayEquals(p224.publicKey, origin.copyOfRange(origin.size - 57, origin.size))
+      val invalid = PairingFixture.c2(crypto, z, y.publicKey, signed, ByteArray(64))
+      assertEquals("C2_SIGNATURE",
+        assertThrows(ProtocolException::class.java) { crypto.openC2(y, invalid, PairingFixture.signPublic) }.code)
     }
-    assertEquals(142, PairingCrypto.c4c5Length(1))
-    assertEquals(271, PairingCrypto.c4c5Length(2))
-    val declaredEnvelope = ByteArray(271) { it.toByte() }
-    assertArrayEquals(declaredEnvelope.copyOfRange(191, 271), crypto.c5(declaredEnvelope, 2))
   }
 
-  private fun signature(message: ByteArray): Pair<ByteArray, ByteArray> {
-    val curve = SECNamedCurves.getByName("secp256r1")
-    val domain = ECDomainParameters(curve.curve, curve.g, curve.n, curve.h)
-    val private = BigInteger.valueOf(41)
-    val signer = ECDSASigner(HMacDSAKCalculator(SHA256Digest()))
-    signer.init(true, ECPrivateKeyParameters(private, domain))
-    val result = signer.generateSignature(MessageDigest.getInstance("SHA-256").digest(message))
-    return curve.g.multiply(private).getEncoded(false) to
-      (BigIntegers.asUnsignedByteArray(32, result[0]) + BigIntegers.asUnsignedByteArray(32, result[1]))
+  @Test fun c4c5SingleAndMultiFidSplitAndValidate() {
+    val master = ByteArray(16) { (it + 8).toByte() }
+    val nonce = PairingFixture.nonce
+    val phone = PairingFixture.p224(12)
+    for (count in 1..2) {
+      val fids = PairingFixture.fids.take(count)
+      val fid = fids.first()
+      val tag = List(count) { PairingFixture.p224(5 + it) }
+      val clear = PairingFixture.c4Plain(fids, tag)
+      assertEquals(if (count == 1) 110 else 239, clear.size)
+      val envelope = PairingFixture.c4c5(crypto, master, fid, nonce, clear)
+      assertEquals(if (count == 1) 222 else 351, envelope.size)
+      assertEquals(if (count == 1) 142 else 271, envelope.size - PairingCrypto.C5_LEN)
+      val decoded = crypto.openC4C5(master, fid, fids, envelope, nonce)
+      for ((index, share) in decoded.keys.withIndex()) {
+        assertArrayEquals(tag[index].privateKey, share.privateKey)
+        assertArrayEquals(tag[index].publicKey, share.publicKey)
+        val combined = crypto.combine224(phone, share)
+        assertArrayEquals(PairingFixture.p224(17 + index).privateKey, combined.privateKey)
+        assertArrayEquals(PairingFixture.p224(17 + index).publicKey, combined.publicKey)
+      }
+      assertArrayEquals(PairingFixture.c5, decoded.c5)
+      val badStatus = PairingFixture.c4c5(crypto, master, fid, nonce, PairingFixture.c4Plain(fids, tag, "01"))
+      assertEquals("C4_STATUS",
+        assertThrows(ProtocolException::class.java) { crypto.openC4C5(master, fid, fids, badStatus, nonce) }.code)
+      assertThrows(ProtocolException::class.java) { crypto.openC4C5(master, fid, fids, envelope.copyOf(envelope.size - 1), nonce) }
+    }
+  }
+
+  @Test fun ltkChainUsesPairingTimeAndPreviousKey() {
+    val master = ByteArray(16) { it.toByte() }
+    val n = ByteArray(32) { it.toByte() }
+    val r = ByteArray(32) { (it + 32).toByte() }
+    val fid = PairingFixture.fids.first()
+    val vectors = listOf("72f4ebb765b67a33a8dfe39ab8d97a43", "3d20890c3a4bc99a670bede37ba0d0a5", "8722c2e899a7536dbe60c4c22dd973a5")
+    for ((index, vector) in vectors.withIndex()) assertEquals(vector, crypto.longKey(master, fid, n, r, index + 1).toHex())
+    assertEquals(1, PairingCrypto.period(10, 10))
+    assertEquals(1, PairingCrypto.period(900_009, 10))
+    assertEquals(2, PairingCrypto.period(900_010, 10))
+    assertEquals(3, PairingCrypto.period(1_800_010, 10))
   }
 }
