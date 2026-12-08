@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="save">Save</string>
+    <string name="settings_session">Cloud session</string>
+    <string name="session_remaining">Active · about %1$d h remaining</string>
+    <string name="session_inactive">Signed out</string>
+    <string name="session_login_again">Sign in again</string>
+    <string name="settings_advanced">Advanced settings</string>
+    <string name="token_label">Find Network AccessToken</string>
+    <string name="token_saved">AccessToken saved</string>
+    <string name="token_missing">AccessToken absent</string>
+    <string name="token_clear">Clear token</string>
+    <string name="refresh_interval">Auto-refresh in minutes (0 turns it off)</string>
+    <string name="refresh_save">Save refresh interval</string>
+    <string name="fingerprint_device">Fingerprint device ID</string>
+    <string name="fingerprint_reset">Reset fingerprint</string>
+    <string name="settings_saved">Saved</string>
+</resources>

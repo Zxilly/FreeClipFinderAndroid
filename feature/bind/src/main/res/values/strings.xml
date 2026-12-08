@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bind_scan">Scan for FreeClip</string>
+    <string name="bind_empty">No FreeClip earbuds found nearby</string>
+    <string name="bind_rssi">RSSI %1$d dBm</string>
+    <string name="bind_c0">Read C0</string>
+    <string name="bind_register">Register with Huawei Cloud</string>
+    <string name="bind_complete">Complete</string>
+    <string name="bind_key_roll">Set up rotating keys</string>
+    <string name="bind_success">%1$s is paired</string>
+</resources>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FreeClip Finder</string>
+    <string name="login_title">Sign in to your Huawei account</string>
+    <string name="login_account_mode">Account</string>
+    <string name="login_cookie_mode">Cookie</string>
+    <string name="account_label">Phone number or email</string>
+    <string name="password_label">Password</string>
+    <string name="login_submit">Sign in</string>
+    <string name="login_site_title">Choose an account</string>
+    <string name="login_site">Site %1$s · %2$s</string>
+</resources>

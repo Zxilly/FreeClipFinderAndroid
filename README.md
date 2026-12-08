@@ -1,5 +1,7 @@
 # FreeClipFinder
 
+[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+
 非官方的 HUAWEI FreeClip 2 查找客户端(Android / Kotlin / Jetpack Compose)。不依赖 HMS,独立实现云端查找与 BLE 配对协议。
 
 > Unofficial, standalone find-my-earbuds client for HUAWEI FreeClip 2. Not affiliated with Huawei.
@@ -23,24 +25,40 @@
 - BLE 帧头、TLV 编码、多包分片重组
 - 长期密钥链派生(LTK,15 分钟周期)
 
-协议层是纯 JVM 模块(`protocol/`),26 项单元测试覆盖全部密码学向量与 MockWebServer 端到端流程。
+协议层运行在 JVM 上。测试覆盖密码学向量、Ktor MockEngine HTTP 请求契约和 CIO 本地 socket 通信。
 
 ## 构建
 
-需要 JDK 21 与 Android SDK(compileSdk 37)。
+需要 JDK 21 与 Android SDK Platform 37。
 
-```
-.\gradlew.bat assembleDebug   # 产物: app/build/outputs/apk/debug/app-debug.apk
-.\gradlew.bat test            # 全部单元测试
-```
-
-## 结构
-
-```
-app/        Android 端: Compose UI、Hilt、Room/DataStore(加密)、GATT 客户端
-protocol/   纯 JVM 协议实现: 登录、门户、find-network v1、配对密码学、BLE 帧编解码
+```powershell
+.\gradlew.bat build spotlessCheck
+.\gradlew.bat :core:protocol:mockWalkthrough
 ```
 
-## 声明
+Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试构建使用 `-PfinderMockPort=18765` 可连接本地模拟服务。模拟器通过 `adb reverse tcp:18765 tcp:18765` 转发到主机。
 
-本项目为独立实现的非官方客户端,与华为无关。请仅对你自己的账号与设备使用;协议细节如有出入,以官方应用行为为准。
+## 模块
+
+```text
+build-logic/         Kotlin、Android、Compose、Hilt、测试约定
+core/
+  model/             纯 Kotlin 领域模型
+  protocol/          门户、配对协议、密码学与 BLE 帧编解码
+  network/           Ktor CIO、Cookie 与重定向处理
+  ble/               扫描、GATT、配对控制与服务
+  data/              仓库、共享会话、Room、DataStore 与加密存储
+  designsystem/      Compose 主题、组件与共用文案
+feature/
+  login/             登录与账号选择
+  devices/           设备列表、详情、定位与响铃
+  bind/              扫描与绑定
+  settings/          设置与会话管理
+app/                 应用入口、Navigation 3、Hilt 装配
+```
+
+## 许可
+
+项目以 [The Unlicense](LICENSE) 发布，贡献者将其作品献给公有领域。贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+本项目为独立实现的非官方客户端，与华为无关。请仅用于自己的账号与设备。

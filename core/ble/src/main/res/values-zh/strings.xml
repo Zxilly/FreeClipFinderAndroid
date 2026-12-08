@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bind_title">绑定新耳机</string>
+    <string name="bind_connect">连接</string>
+</resources>

@@ -23,6 +23,9 @@ hilt = "2.61"
 ksp = "2.3.15"
 bouncycastle = "1.87"
 robolectric = "4.18.1"
+testRetry = "1.6.6"
+spotless = "8.12.0"
+ktlint = "1.8.0"
 
 [libraries]
 ktor-http = { module = "io.ktor:ktor-http", version.ref = "ktor" }
@@ -64,6 +67,7 @@ androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", vers
 androidx-lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewmodel-navigation3", version.ref = "lifecycleViewmodelNav3" }
 
 [plugins]
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }

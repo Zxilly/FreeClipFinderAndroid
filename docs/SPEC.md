@@ -375,7 +375,7 @@ POST_NOTIFICATIONS(前台服务通知)
 
 - `gradlew.bat assembleDebug` 成功;`gradlew.bat test` 全绿;不引入 lint 报错
 - 版本目录 `gradle/libs.versions.toml` 集中管理,新增依赖一律当前最新稳定版(可联网查询)
-- 包名保持 `com.example.freeclipfinder`;应用名 "FreeClip Finder"
+- 应用包名 `dev.zxilly.freeclipfinder`;应用名 "FreeClip Finder"
 - Release 构建仅关调试符号,不启用 minify(协议类反射安全)
 - 验收:编译过 + 单测绿 + 按本规格实现的类/方法齐全(UI 可用 MockWebServer 手动走查)
 - 代码分层:`protocol/`(纯逻辑,零 Android 依赖,便于测试)`data/`(Retrofit+Room+DataStore)`ble/` `ui/` `di/`

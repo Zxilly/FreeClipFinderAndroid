@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="refresh">刷新</string>
+    <string name="details">详情</string>
+    <string name="devices_title">查找设备</string>
+    <string name="group_owned">我的设备</string>
+    <string name="group_shared">家人共享</string>
+    <string name="group_tags">防丢件</string>
+    <string name="empty_group">没有设备</string>
+    <string name="device_model">型号 · %1$s</string>
+    <string name="device_firmware">固件 · %1$s</string>
+    <string name="device_serial">序列号 · %1$s</string>
+    <string name="battery_case">充电盒</string>
+    <string name="battery_left">左耳</string>
+    <string name="battery_right">右耳</string>
+    <string name="battery_part">部件</string>
+    <string name="battery_device">电量</string>
+    <string name="battery_percent">%1$d%%</string>
+    <string name="battery_charging">%1$d%% · 充电中</string>
+    <string name="location_title">位置</string>
+    <string name="location_empty">暂无位置</string>
+    <string name="location_available">已有位置</string>
+    <string name="location_stale">离线 · 上次位置</string>
+    <string name="location_refresh">刷新定位</string>
+    <string name="location_wgs">WGS-84 · %1$s</string>
+    <string name="location_source">原始坐标系 · %1$s</string>
+    <string name="location_accuracy">精度 · %1$.1f 米</string>
+    <string name="location_time">定位时间 · %1$s</string>
+    <string name="location_map">用地图打开</string>
+    <string name="location_copy">复制原始坐标</string>
+    <string name="location_copied">已复制</string>
+    <string name="ring_title">响铃</string>
+    <string name="ring_cooldown">%1$d 秒后可再响铃</string>
+    <string name="ring_cloud">远程响铃</string>
+    <string name="ring_cloud_stop">停止远程响铃</string>
+    <string name="ring_near">近场响铃</string>
+    <string name="ring_near_stop">停止近场响铃</string>
+    <string name="unpair_device">解绑 %1$s</string>
+    <string name="unpair_title">解绑这个耳机？</string>
+    <string name="unpair_confirm">解绑</string>
+    <string name="unpair_nearby">同时通过蓝牙解绑</string>
+    <string name="error_map">没有可打开地图的应用。（MAP_APP_MISSING）</string>
+</resources>

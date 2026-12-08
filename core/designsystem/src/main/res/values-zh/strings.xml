@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="back">返回</string>
+    <string name="cancel">取消</string>
+    <string name="unknown">未知</string>
+    <string name="cookie_label">浏览器 Cookie</string>
+    <string name="login_use_cookie">使用 Cookie</string>
+    <string name="permission_ble">请授予蓝牙所需权限。（PERMISSION_REQUIRED）</string>
+    <string name="settings_title">设置</string>
+    <string name="error_code">%1$s（%2$s）</string>
+    <string name="error_login">华为账号登录失败</string>
+    <string name="error_login_input">请输入账号和密码</string>
+    <string name="error_session">请重新登录或导入有效的浏览器 Cookie</string>
+    <string name="error_verification">请在华为门户完成验证后，使用 Cookie 登录</string>
+    <string name="error_throttled">请稍后再试</string>
+    <string name="error_account">请检查账号信息或选择待登录的账号</string>
+    <string name="error_token">请检查设置中的 AccessToken</string>
+    <string name="error_token_required">请在设置中填入 AccessToken</string>
+    <string name="error_access">操作未获授权</string>
+    <string name="error_missing">找不到设备或对应的配对密钥</string>
+    <string name="error_owned">设备已绑定到其他账号</string>
+    <string name="error_network">无法连接服务</string>
+    <string name="error_offline">设备可能离线或超出蓝牙范围</string>
+    <string name="error_format">协议数据不完整或无效</string>
+    <string name="error_protocol">操作失败</string>
+    <string name="error_refresh_input">请输入非负整数分钟</string>
+    <string name="error_permission">请授予所需权限</string>
+    <string name="error_key_roll_material">云端绑定已完成，蓝牙密钥设置仍需当前周期的轮换数据。</string>
+    <string name="error_unpair_nearby">云端解绑已完成，蓝牙解绑命令未获确认。</string>
+</resources>
