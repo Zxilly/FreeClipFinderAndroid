@@ -1,11 +1,11 @@
 package com.example.freeclipfinder.protocol
 
 import java.io.IOException
+import io.ktor.http.Url
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
-import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class NetworkIdentity(val aaid: String, val deviceId: String, val model: String, val token: String)
 class ServerKeys(val version: String, val encryption: ByteArray, val signing: ByteArray, val nonce: ByteArray? = null)
@@ -20,7 +20,7 @@ class FindNetworkApi(
   private val random: WireRandom = WireRandom(),
   private val now: () -> Long = System::currentTimeMillis,
 ) {
-  init { require(base.toHttpUrl().encodedPath.endsWith("/")) }
+  init { require(Url(base).encodedPath.endsWith("/")) }
 
   suspend fun keys(version: String): ServerKeys {
     val result = post("tag/server_pub_key/list", body(KeyRequest(version)))

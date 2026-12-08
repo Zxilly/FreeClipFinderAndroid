@@ -1,7 +1,7 @@
 package com.example.freeclipfinder.protocol
 
 import kotlin.math.abs
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import io.ktor.http.Url
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -62,8 +62,8 @@ class ProtocolTest {
   }
 
   @Test fun cookieAliasesAndScopedUpdates() {
-    val cloud = "https://cloud.huawei.com/".toHttpUrl()
-    val auth = "https://id1.cloud.huawei.com/".toHttpUrl()
+    val cloud = Url("https://cloud.huawei.com/")
+    val auth = Url("https://id1.cloud.huawei.com/")
     for (name in listOf("CSRFToken", "hicloud_csrf", "csrf_token")) {
       val records = PortalCookies.pasted("Cookie: JSESSIONID=s; $name=csrf==; USER_ID=user; ignored")
       val cookies = PortalCookies(records)
@@ -81,13 +81,31 @@ class ProtocolTest {
     assertFalse(PortalCookies.valid(jar.fields(cloud)))
     assertFalse(jar.fields(cloud).containsKey("aux"))
     assertFalse(jar.fields(cloud).containsKey("pathValue"))
-    assertEquals("x", jar.fields(cloud.resolve("findDevice/locate")!!)["pathValue"])
+    assertEquals("x", jar.fields(Url("https://cloud.huawei.com/findDevice/locate"))["pathValue"])
   }
 
   @Test fun traceIdUsesModuleEpochSecondsAndEightDigitSuffix() {
     val random = WireRandom()
     repeat(100) { assertTrue(random.trace(1700000000L).matches(Regex("01100_02_1700000000_[0-9]{8}"))) }
     assertTrue(random.reflush().matches(Regex("0\\.[0-9]{17}")))
+  }
+
+  @Test fun cookieRecordsLoadLegacyHeadersAndSortRequestsByPathLength() {
+    val root = Url("https://cloud.huawei.com/")
+    val child = Url("https://id1.cloud.huawei.com/findDevice/locate")
+    val jar = PortalCookies(listOf(
+      CookieRecord("cloud.huawei.com", "CSRFToken=global; domain=cloud.huawei.com; path=/; secure"),
+      CookieRecord("cloud.huawei.com", "CSRFToken=narrow; domain=cloud.huawei.com; path=/findDevice; secure"),
+      CookieRecord("cloud.huawei.com", "USER_ID=user; path=/; secure; httponly"),
+    ))
+    assertEquals("CSRFToken=narrow; CSRFToken=global", jar.header(child))
+    assertEquals("narrow", PortalCookies.csrf(jar.fields(child)))
+    assertEquals("CSRFToken=global; USER_ID=user", jar.header(root))
+    assertEquals("global", PortalCookies.csrf(jar.fields(Url("https://cloud.huawei.com/findDevices"))))
+    jar.absorb(root, listOf("CSRFToken=invalid; Domain=other.example; Path=/"))
+    val reloaded = PortalCookies(jar.records())
+    assertEquals(jar.header(root), reloaded.header(root))
+    assertEquals(jar.header(child), reloaded.header(child))
   }
 
   @Test fun frameHeadSequenceTlvAndMtuReassembly() {

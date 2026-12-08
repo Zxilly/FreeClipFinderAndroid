@@ -2,8 +2,7 @@ package com.example.freeclipfinder.protocol
 
 import java.security.MessageDigest
 import java.util.TimeZone
-import okio.ByteString.Companion.decodeBase64
-import okio.ByteString.Companion.toByteString
+import kotlin.io.encoding.Base64
 
 object Fingerprint {
   private val deviceIdPattern = Regex("[0-9a-f]{84}", RegexOption.IGNORE_CASE)
@@ -27,17 +26,24 @@ object Fingerprint {
     ).apply { if (deviceId != null) put("localStorage", deviceId) }.entries.joinToString("&") { (k, v) -> "$k=$v" }
     val text = "$body&cs=" + sha1(body)
     var state = 211
-    return ByteArray(text.length) { index ->
+    return Base64.encode(ByteArray(text.length) { index ->
       state = text[index].code xor ((state - 1) and 255)
       state.toByte()
-    }.toByteString().base64()
+    })
   }
 
   fun unseal(sealed: String): Map<String, String> {
-    val bytes = sealed.decodeBase64() ?: malformed("fp")
+    val ignored = " \t\r\n"
+    val normalized = sealed.trimEnd { it == '=' || it in ignored }.filterNot { it in ignored }
+      .replace('-', '+').replace('_', '/')
+    val bytes = try {
+      Base64.withPadding(Base64.PaddingOption.ABSENT).decode(normalized)
+    } catch (_: IllegalArgumentException) {
+      malformed("fp")
+    }
     var state = 211
     val decoded = buildString {
-      for (byte in bytes.toByteArray()) {
+      for (byte in bytes) {
         val value = byte.toInt() and 255
         append((value xor ((state - 1) and 255)).toChar())
         state = value

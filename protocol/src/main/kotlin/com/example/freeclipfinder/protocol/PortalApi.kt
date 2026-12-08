@@ -1,12 +1,13 @@
 package com.example.freeclipfinder.protocol
 
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
 import java.io.IOException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
-import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Serializable
 data class Device(
@@ -122,8 +123,10 @@ class PortalApi(
 
   suspend fun heartbeat() {
     val trace = trace()
-    val url = base.toHttpUrl().newBuilder().addPathSegment("heartbeatCheck")
-      .addQueryParameter("checkType", "1").addQueryParameter("traceId", trace).build().toString()
+    val url = URLBuilder(base + "/heartbeatCheck").apply {
+      wireParameter("checkType", "1")
+      wireParameter("traceId", trace)
+    }.buildString()
     check(transport.get(url, headers(url, trace, false, false)).json(), false)
   }
 
@@ -203,7 +206,7 @@ class PortalApi(
   private fun trace() = random.trace(now() / 1_000)
 
   private fun headers(url: String, trace: String, post: Boolean, bell: Boolean): Map<String, String> {
-    val fields = cookies.fields(url.toHttpUrl())
+    val fields = cookies.fields(Url(url))
     if (!PortalCookies.valid(fields)) throw ProtocolException("990", Problem.REAUTH)
     return buildMap {
       put("Accept", "application/json, text/plain, */*")
@@ -232,7 +235,7 @@ class PortalApi(
     val code = response.required("code")
     if (code == "0" || polling && code == "1") return response
     throw ProtocolException(code, if (code == "990") Problem.REAUTH else Problem.PROTOCOL,
-      responseDescription(response.text("info"), cookies.fields(base.toHttpUrl()).values))
+      responseDescription(response.text("info"), cookies.fields(Url(base)).values))
   }
 
   private inline fun <reified T> payload(value: T) = wireJson.encodeToJsonElement(value).jsonObject

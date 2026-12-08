@@ -1,7 +1,8 @@
 package com.example.freeclipfinder.protocol
 
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.io.Buffer
+import kotlinx.io.readByteArray
 
 class BleFrame(val sequence: Int, val command: Int, val flags: Int, val payload: ByteArray)
 class Tlv(val type: Int, val value: ByteArray)
@@ -49,53 +50,42 @@ object BleFrames {
   const val ENCRYPTED_CHUNK = 202
   internal const val FRAGMENT_HEADER = 3
 
-  fun encode(frame: BleFrame): ByteArray {
-    val size = frame.payload.size
-    require(frame.sequence in 0..199 && frame.command in 0..255 &&
-      frame.flags in PLAIN..ENCRYPTED && size <= 0xFFFFFF)
-    return byteArrayOf(frame.sequence.toByte(), frame.command.toByte(), size.toByte(),
-      (size shr 8).toByte(), (size shr 16).toByte(), frame.flags.toByte()) + frame.payload
+  fun encode(frame: BleFrame): ByteArray = wireBytes {
+    frame.header().serialize(this)
+    write(frame.payload)
   }
 
   fun decode(bytes: ByteArray): BleFrame {
-    if (bytes.size < HEADER_SIZE) malformed("BLE.header")
-    val length = bytes.wireByte(2) or (bytes.wireByte(3) shl 8) or (bytes.wireByte(4) shl 16)
-    if (length != bytes.size - HEADER_SIZE || bytes.wireByte(0) >= 200) malformed("BLE.length")
-    val flags = bytes.wireByte(5)
-    if (flags !in PLAIN..ENCRYPTED) malformed("BLE.flags")
-    return BleFrame(bytes.wireByte(0), bytes.wireByte(1), flags, bytes.copyOfRange(HEADER_SIZE, bytes.size))
+    val source = bytes.wireSource()
+    val header = BleHeader.parse(source)
+    if (header.length.toLong() != source.size || header.sequence >= 200) malformed("BLE.length")
+    if (header.flags !in PLAIN..ENCRYPTED) malformed("BLE.flags")
+    return BleFrame(header.sequence, header.command, header.flags, source.readByteArray(header.length))
   }
 
-  fun encodeTlvs(tlvs: List<Tlv>): ByteArray = ByteArrayOutputStream().apply {
+  fun encodeTlvs(tlvs: List<Tlv>): ByteArray = wireBytes {
     for (tlv in tlvs) {
-      require(tlv.type in 0..255)
-      var offset = 0
+      val source = tlv.value.wireSource()
       do {
-        val count = minOf(TLV_MAX, tlv.value.size - offset)
-        write(tlv.type)
-        write(count)
-        write(tlv.value, offset, count)
-        offset += count
-      } while (offset < tlv.value.size)
+        val value = source.readByteArray(minOf(source.size, TLV_MAX.toLong()).toInt())
+        BleTlvChunk(tlv.type, value).serialize(this)
+      } while (!source.exhausted())
     }
-  }.toByteArray()
+  }
 
   fun decodeTlvs(bytes: ByteArray): List<Tlv> = buildList {
-    var offset = 0
+    val source = bytes.wireSource()
     var type = -1
-    val value = ByteArrayOutputStream()
-    while (offset < bytes.size) {
-      val end = tlvEnd(bytes, offset)
-      val nextType = bytes.wireByte(offset)
-      if (type != nextType) {
-        if (type >= 0) add(Tlv(type, value.toByteArray()))
-        value.reset()
-        type = nextType
+    val value = Buffer()
+    while (!source.exhausted()) {
+      val chunk = BleTlvChunk.parse(source)
+      if (type != chunk.type) {
+        if (type >= 0) add(Tlv(type, value.readByteArray()))
+        type = chunk.type
       }
-      value.write(bytes, offset + 2, end - offset - 2)
-      offset = end
+      value.write(chunk.value)
     }
-    if (type >= 0) add(Tlv(type, value.toByteArray()))
+    if (type >= 0) add(Tlv(type, value.readByteArray()))
   }
 
   fun seal(sequence: Int, command: Int, plaintext: ByteArray, crypto: PairingCrypto, key: ByteArray?): BleFrame =
@@ -116,51 +106,42 @@ object BleFrames {
     if (frame.flags == ENCRYPTED && frame.payload.size > TLV_MAX) {
       val count = (frame.payload.size + ENCRYPTED_CHUNK - 1) / ENCRYPTED_CHUNK
       if (count > 256) malformed("BLE.fragmentCount")
+      val source = frame.payload.wireSource()
       return List(count) { index ->
-        val offset = index * ENCRYPTED_CHUNK
-        val piece = frame.payload.copyOfRange(offset, minOf(frame.payload.size, offset + ENCRYPTED_CHUNK))
-        val prefix = byteArrayOf((count - 1).toByte(), index.toByte(), frame.flags.toByte())
-        encode(BleFrame(if (index == 0) frame.sequence else nextSequence(), frame.command, frame.flags, prefix + piece))
+        val piece = source.readByteArray(minOf(source.size, ENCRYPTED_CHUNK.toLong()).toInt())
+        val fragment = BleEncryptedFragment(count, index, frame.flags, piece).serialize()
+        encode(BleFrame(if (index == 0) frame.sequence else nextSequence(), frame.command, frame.flags, fragment))
           .also { if (it.size > maximum) mtuError() }
       }
     }
-    val encoded = encode(frame)
-    if (encoded.size <= maximum) return listOf(encoded)
+    if (frame.payload.size + HEADER_SIZE <= maximum) return listOf(encode(frame))
     if (frame.flags != PLAIN) mtuError()
     return buildList {
-      var start = 0
-      var offset = 0
-      while (offset < frame.payload.size) {
-        val end = tlvEnd(frame.payload, offset)
-        val absoluteStart = HEADER_SIZE + offset
-        if (end - offset > maximum) mtuError()
-        if (HEADER_SIZE + end - start > maximum) {
-          add(encoded.copyOfRange(start, absoluteStart))
-          start = absoluteStart
-        }
-        offset = end
+      val source = frame.payload.wireSource()
+      val part = Buffer()
+      frame.header().serialize(part)
+      while (!source.exhausted()) {
+        val chunk = BleTlvChunk.parse(source)
+        if (chunk.size > maximum) mtuError()
+        if (part.size + chunk.size > maximum) add(part.readByteArray())
+        chunk.serialize(part)
       }
-      add(encoded.copyOfRange(start, encoded.size))
+      add(part.readByteArray())
     }
   }
 
   fun result(payload: ByteArray): BleResult {
     val value = if (payload.size == 2) payload else decodeTlvs(payload).singleOrNull()?.value
     if (value == null || value.size != 2) malformed("BLE.receiveResult")
-    return BleResult(value.wireByte(0), value.wireByte(1))
+    val source = value.wireSource()
+    return BleResult(source.readOctet(), source.readOctet())
   }
 
   fun checkResult(code: Int) {
     if (code != 0) throw ProtocolException("0x" + code.toString(16).padStart(2, '0'), Problem.PROTOCOL)
   }
 
-  private fun tlvEnd(bytes: ByteArray, offset: Int): Int {
-    if (bytes.size - offset < 2) malformed("BLE.TLV.header")
-    val count = bytes.wireByte(offset + 1)
-    val end = offset + 2 + count
-    if (count > TLV_MAX || end > bytes.size) malformed("BLE.TLV.length")
-    return end
-  }
+  private fun BleFrame.header() = BleHeader(sequence, command, payload.size, flags)
 
   private fun mtuError(): Nothing = throw ProtocolException("BLE_MTU", Problem.OFFLINE)
 }
@@ -177,23 +158,22 @@ class BleFrameAssembler {
     val current = assembly
     if (current == null && frame.payload.size <= BleFrames.TLV_MAX) return frame
     if (current != null && current.command != frame.command && frame.payload.size <= BleFrames.TLV_MAX) return frame
-    val payload = frame.payload
-    if (payload.size <= BleFrames.FRAGMENT_HEADER) malformed("BLE.fragment")
-    val count = payload.wireByte(0) + 1
-    val index = payload.wireByte(1)
-    val size = payload.size - BleFrames.FRAGMENT_HEADER
-    if (index >= count || payload.wireByte(2) != frame.flags || size > BleFrames.ENCRYPTED_CHUNK ||
+    val fragment = BleEncryptedFragment.parse(frame.payload)
+    val count = fragment.count
+    val index = fragment.index
+    val size = fragment.piece.size
+    if (index >= count || fragment.flags != frame.flags || size > BleFrames.ENCRYPTED_CHUNK ||
       (index < count - 1 && size != BleFrames.ENCRYPTED_CHUNK) ||
       (count == 1 && size <= BleFrames.TLV_MAX)) malformed("BLE.fragment")
     val pending = current ?: Assembly(frame.command, frame.flags, count, frame.sequence).also { assembly = it }
     if (pending.command != frame.command || pending.flags != frame.flags || pending.pieces.size != count) malformed("BLE.fragmentSeries")
-    val piece = payload.copyOfRange(BleFrames.FRAGMENT_HEADER, payload.size)
+    val piece = fragment.piece
     val old = pending.pieces[index]
     if (old != null && !old.contentEquals(piece)) malformed("BLE.fragmentDuplicate")
     pending.pieces[index] = piece
     if (index == 0) pending.sequence = frame.sequence
     if (pending.pieces.any { it == null }) return null
-    val joined = ByteArrayOutputStream().apply { pending.pieces.forEach { write(checkNotNull(it)) } }.toByteArray()
+    val joined = wireBytes { pending.pieces.forEach { write(checkNotNull(it)) } }
     assembly = null
     return BleFrame(pending.sequence, frame.command, frame.flags, joined)
   }
@@ -203,4 +183,3 @@ class BleFrameAssembler {
   }
 }
 
-internal fun ByteArray.wireByte(index: Int): Int = this[index].toInt() and 255

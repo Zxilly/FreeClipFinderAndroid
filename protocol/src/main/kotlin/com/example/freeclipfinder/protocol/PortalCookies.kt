@@ -1,38 +1,34 @@
 package com.example.freeclipfinder.protocol
 
+import io.ktor.http.*
+import io.ktor.util.date.GMTDate
+import java.net.IDN
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.Cookie
-import okhttp3.CookieJar
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
 
 class PortalCookies(
   records: List<CookieRecord> = emptyList(),
   private val onChange: (List<CookieRecord>) -> Unit = {},
   private val clock: () -> Long = System::currentTimeMillis,
-) : CookieJar {
-  private val cookies = LinkedHashMap<Triple<String, String, String>, Cookie>()
+) {
+  private val cookies = LinkedHashMap<Triple<String, String, String>, ScopedCookie>()
 
   init {
     load(records, clock())
   }
 
   @Synchronized
-  override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-    val previous = LinkedHashMap(this.cookies)
+  fun absorb(url: Url, setCookie: List<String>) {
+    if (setCookie.isEmpty()) return
+    val previous = LinkedHashMap(cookies)
     val now = clock()
-    this.cookies.values.removeIf { it.expiresAt <= now }
-    for (cookie in cookies) {
-      val id = Triple(cookie.name, cookie.domain, cookie.path)
-      if (cookie.expiresAt <= now) this.cookies.remove(id) else this.cookies[id] = cookie
+    cookies.values.removeIf { it.expiresAt <= now }
+    for (header in setCookie) {
+      val item = parse(url, header, now) ?: continue
+      if (item.expiresAt <= now) cookies.remove(item.id) else cookies[item.id] = item
     }
-    if (previous != this.cookies) persistOrRestore(previous)
+    if (previous != cookies) persistOrRestore(previous)
   }
-
-  @Synchronized
-  override fun loadForRequest(url: HttpUrl): List<Cookie> =
-    cookies.values.filter { it.expiresAt > clock() && it.matches(url) }.sortedByDescending { it.path.length }
 
   @Synchronized
   fun replace(records: List<CookieRecord>) {
@@ -42,25 +38,30 @@ class PortalCookies(
     persistOrRestore(previous)
   }
 
-  fun absorb(url: HttpUrl, setCookie: List<String>) = saveFromResponse(url, setCookie.mapNotNull { Cookie.parse(url, it) })
-
   @Synchronized
   fun records(): List<CookieRecord> =
-    cookies.values.filter { it.expiresAt > clock() }.map { CookieRecord(it.domain, it.toString()) }
+    cookies.values.filter { it.expiresAt > clock() }.map(ScopedCookie::record)
 
-  fun fields(url: HttpUrl = PortalApi.BASE.toHttpUrl()): Map<String, String> = buildMap {
-    loadForRequest(url).forEach { putIfAbsent(it.name, it.value) }
+  fun fields(url: Url = Url(PortalApi.BASE)): Map<String, String> = buildMap {
+    for (item in matching(url)) putIfAbsent(item.cookie.name, item.cookie.value)
   }
+
+  internal fun header(url: Url): String? = matching(url).takeIf { it.isNotEmpty() }
+    ?.joinToString("; ") { renderCookieHeader(it.cookie) }
+
+  @Synchronized
+  private fun matching(url: Url): List<ScopedCookie> =
+    cookies.values.filter { it.expiresAt > clock() && it.matches(url) }.sortedByDescending { it.path.length }
 
   private fun load(records: List<CookieRecord>, now: Long) {
     for (record in records) {
-      val url = HttpUrl.Builder().scheme("https").host(record.host).build()
-      val cookie = Cookie.parse(url, record.header) ?: continue
-      if (cookie.expiresAt > now) cookies[Triple(cookie.name, cookie.domain, cookie.path)] = cookie
+      val url = URLBuilder(protocol = URLProtocol.HTTPS, host = record.host).build()
+      val item = parse(url, record.header, now) ?: continue
+      if (item.expiresAt > now) cookies[item.id] = item
     }
   }
 
-  private fun persistOrRestore(previous: Map<Triple<String, String, String>, Cookie>) {
+  private fun persistOrRestore(previous: Map<Triple<String, String, String>, ScopedCookie>) {
     try {
       onChange(records())
     } catch (error: Exception) {
@@ -70,8 +71,27 @@ class PortalCookies(
     }
   }
 
+  private data class ScopedCookie(val cookie: Cookie, val host: String, val path: String, val expiresAt: Long) {
+    val id get() = Triple(cookie.name, host, path)
+
+    fun matches(url: Url): Boolean {
+      if (cookie.domain == null && !host.equals(url.host, ignoreCase = true)) return false
+      if (cookie.domain != null && !domainMatches(url.host, host)) return false
+      if (cookie.secure && url.protocol != URLProtocol.HTTPS) return false
+      val requestPath = url.encodedPath.ifEmpty { "/" }
+      return requestPath == path || requestPath.startsWith(path) && (path.endsWith("/") || requestPath.getOrNull(path.length) == '/')
+    }
+
+    fun record() = CookieRecord(host, renderSetCookieHeader(
+      name = cookie.name, value = cookie.value, encoding = CookieEncoding.RAW,
+      expires = if (expiresAt == Long.MAX_VALUE) null else GMTDate(expiresAt),
+      domain = cookie.domain, path = path, secure = cookie.secure, httpOnly = cookie.httpOnly, includeEncoding = false,
+    ))
+  }
+
   companion object {
     private val csrfNames = listOf("CSRFToken", "hicloud_csrf", "csrf_token")
+    private const val MAX_COOKIE_DATE = 253402300799999L
 
     fun csrf(fields: Map<String, String>): String? =
       csrfNames.firstNotNullOfOrNull { fields[it]?.takeIf(String::isNotBlank) }
@@ -80,15 +100,43 @@ class PortalCookies(
       csrf(fields) != null && !fields["USER_ID"].isNullOrBlank() &&
         (!fields["JSESSIONID"].isNullOrBlank() || !fields["hwwafsesid"].isNullOrBlank())
 
-    fun pasted(raw: String, url: HttpUrl = PortalApi.BASE.toHttpUrl()): List<CookieRecord> {
-      val fields = raw.trim().replaceFirst(Regex("^Cookie:\\s*", RegexOption.IGNORE_CASE), "")
-        .split(';', '\n', '\r').mapNotNull {
-          if ('=' !in it) return@mapNotNull null
-          val (name, value) = it.trim().split('=', limit = 2)
-          Cookie.parse(url, name.trim() + "=" + value.trim() + if (url.isHttps) "; Path=/; Secure" else "; Path=/")
+    fun pasted(raw: String, url: Url = Url(PortalApi.BASE)): List<CookieRecord> =
+      raw.trim().replaceFirst(Regex("^Cookie:\\s*", RegexOption.IGNORE_CASE), "")
+        .split(';', '\n', '\r').mapNotNull { pair ->
+          val line = pair.trim() + if (url.protocol == URLProtocol.HTTPS) "; Path=/; Secure" else "; Path=/"
+          parse(url, line, 0)?.record()
         }
-      return fields.map { CookieRecord(it.domain, it.toString()) }
+
+    private fun parse(url: Url, header: String, now: Long): ScopedCookie? {
+      val first = header.substringBefore(';')
+      val separator = first.indexOf('=')
+      if (separator < 1) return null
+      val name = first.substring(0, separator).trim()
+      val value = first.substring(separator + 1).trim()
+      if (name.isEmpty() || (name + value).any { it !in ' '..'~' }) return null
+      val parsed = runCatching { parseServerSetCookieHeader(header) }.getOrNull() ?: return null
+      if (parsed.name != name) return null
+      val domain = parsed.domain?.trim()?.let { raw ->
+        if (raw.endsWith(".")) null
+        else runCatching { IDN.toASCII(raw.removePrefix("."), IDN.USE_STD3_ASCII_RULES).lowercase() }
+          .getOrNull()?.takeIf(String::isNotEmpty)
+      }
+      if (domain != null && !domainMatches(url.host, domain)) return null
+      val path = parsed.path?.takeIf { it.startsWith("/") }
+        ?: url.encodedPath.substringBeforeLast('/', "").ifEmpty { "/" }
+      val age = parsed.maxAge
+      val expiry = when {
+        age == null -> parsed.expires?.timestamp ?: Long.MAX_VALUE
+        age <= 0 -> Long.MIN_VALUE
+        else -> (now + age.toLong() * 1000).coerceAtMost(MAX_COOKIE_DATE)
+      }
+      return ScopedCookie(Cookie(name, value, CookieEncoding.RAW, domain = domain, path = path,
+        secure = parsed.secure, httpOnly = parsed.httpOnly), domain ?: url.host.lowercase(), path, expiry)
     }
+
+    private fun domainMatches(host: String, domain: String): Boolean =
+      host.equals(domain, ignoreCase = true) ||
+        ('.' in domain && host.any { it.isLetter() } && ':' !in host && host.endsWith(".$domain", ignoreCase = true))
   }
 }
 

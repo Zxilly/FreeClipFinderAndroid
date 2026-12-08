@@ -1,20 +1,56 @@
-package com.example.freeclipfinder.data
+package com.example.freeclipfinder.protocol
 
-import com.example.freeclipfinder.protocol.*
 import java.net.URLDecoder
-import java.util.concurrent.TimeUnit
+import java.io.Closeable
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
-import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
 import org.junit.Assert.*
 import org.junit.Test
 
 class NetworkContractTest {
+  @Test fun redirectSecurityRejectsBeforeForwardingCredentials() = runBlocking {
+    val origin = "https://cas.example.test"
+    for (location in listOf(
+      "https://other.example.test/collect",
+      "https://user:password@cas.example.test/collect",
+      "//user@cas.example.test/collect",
+      "http://cas.example.test/collect",
+    )) {
+      WireFixture().use { fixture ->
+        fixture.redirect(location, HttpStatusCode.TemporaryRedirect)
+        val wire = fixture.wire("application/json", redirects = { it.host == "cas.example.test" })
+        val error = runCatching {
+          wire.postForm("$origin/start", mapOf("Authorization" to "Bearer fixture"), mapOf("password" to "fixture"))
+        }.exceptionOrNull()
+        assertTrue(error is java.io.IOException)
+        assertEquals(1, fixture.requestCount)
+        assertEquals("/start", fixture.request().target)
+      }
+    }
+  }
+
+  @Test fun relativeRedirectKeepsFinalUrlAndAppliesRotationBeforeFollowing() = runBlocking {
+    WireFixture().use { fixture ->
+      val base = fixture.base()
+      val jar = PortalCookies()
+      fixture.redirect("../land?code=x%2By", HttpStatusCode.Found, "CSRFToken=next; Path=/")
+      fixture.respond("ready")
+      val wire = fixture.wire("application/json", jar) { it.sameOrigin(Url(base)) }
+      val reply = wire.postForm("$base/auth/start?old=yes", emptyMap(), mapOf("sample" to "A *~+ é"))
+      assertEquals("$base/land?code=x%2By", reply.url)
+      assertEquals("ready", reply.body)
+      assertEquals("sample=A+*%7E%2B+%C3%A9", fixture.request().body)
+      val final = fixture.request()
+      assertEquals("CSRFToken=next", final.headers["Cookie"])
+      assertNull(final.headers["Content-Type"])
+      assertEquals("", final.body)
+    }
+  }
+
   @Test fun passwordLoginSelectsAccountAndFinishesOAuth() = runBlocking {
-    MockWebServer().use { server ->
-      server.start()
+    WireFixture().use { server ->
       val base = server.base()
       val sid = "d".repeat(84)
       server.respond("portal login")
@@ -81,8 +117,7 @@ class NetworkContractTest {
   }
 
   @Test fun loginAuthBridgeRepeatsRiskAndExchangesTicket() = runBlocking {
-    MockWebServer().use { server ->
-      server.start()
+    WireFixture().use { server ->
       val base = server.base()
       val sid = "a".repeat(84)
       val service = "$base/oauth2/bridgeCallback"
@@ -119,8 +154,7 @@ class NetworkContractTest {
   }
 
   @Test fun verificationStopsBeforePasswordAndFourthAttemptIsLocal() = runBlocking {
-    MockWebServer().use { server ->
-      server.start()
+    WireFixture().use { server ->
       val login = server.login(PortalCookies())
       val sid = "0".repeat(84)
       repeat(3) {
@@ -141,12 +175,11 @@ class NetworkContractTest {
   }
 
   @Test fun portalDevicesPollingRotatingSessionAndBellHeaders() = runBlocking {
-    MockWebServer().use { server ->
-      server.start()
+    WireFixture().use { server ->
       val url = server.url("/")
       val base = server.base()
       val cookies = PortalCookies(PortalCookies.pasted("JSESSIONID=session; CSRFToken=first; USER_ID=user", url))
-      val api = PortalApi(RetrofitWire(base, "application/json;charset=UTF-8", cookies), cookies, base)
+      val api = PortalApi(server.wire("application/json;charset=UTF-8", cookies), cookies, base)
       server.respond("""{"code":0,"deviceList":[{"deviceId":"own","deviceName":"FreeClip","deviceType":3,"perDeviceType":"1","deviceSn":"SN","capability":["bell"]}]}""",
         "JSESSIONID=session; Path=/", "CSRFToken=rotated; Path=/")
       server.respond("""{"code":0,"shareGrantInfoList":[{"senderUserId":"family","deviceList":[{"deviceId":"shared","deviceType":3,"capability":["bell"]}]}]}""")
@@ -209,10 +242,9 @@ class NetworkContractTest {
   }
 
   @Test fun findNetworkRequestsHaveSpecifiedHeadersAndBodies() = runBlocking {
-    MockWebServer().use { server ->
-      server.start()
+    WireFixture().use { server ->
       val base = server.url("/nearby/findnetwork/v1/").toString()
-      val network = FindNetworkApi(RetrofitWire(base, "application/json; charset=UTF-8"),
+      val network = FindNetworkApi(server.wire("application/json; charset=UTF-8"),
         { NetworkIdentity("aaid", "d".repeat(64), "ELS-AN00", "fixture-token") }, base, now = { 1700000000123 })
       val key = "11".repeat(32)
       val signing = "04" + "22".repeat(64)
@@ -282,28 +314,55 @@ class NetworkContractTest {
     }
   }
 
-  private fun MockWebServer.base() = url("/").toString().removeSuffix("/")
+  private fun WireFixture.base() = url("/").toString().removeSuffix("/")
 
-  private fun MockWebServer.login(jar: PortalCookies): CasLogin {
+  private fun WireFixture.login(jar: PortalCookies): CasLogin {
     val base = base()
     val endpoints = LoginEndpoints(base, base, base, base)
-    return CasLogin(RetrofitWire(base, "application/json", jar, endpoints::allowed), jar, LoginThrottle(), endpoints)
+    return CasLogin(wire("application/json", jar, endpoints::allowed), jar, LoginThrottle(), endpoints)
   }
 
-  private fun MockWebServer.respond(body: String, vararg cookies: String) {
-    enqueue(MockResponse.Builder().body(body).apply { cookies.forEach { addHeader("Set-Cookie", it) } }.build())
-  }
-
-  private fun MockWebServer.redirect(location: String) {
-    enqueue(MockResponse.Builder().code(302).addHeader("Location", location).build())
-  }
-
-  private fun MockWebServer.request(): RecordedRequest = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
-
-  private fun RecordedRequest.form() = body?.utf8().orEmpty().split('&').filter { '=' in it }.associate {
+  private fun RecordedRequest.form() = body.split('&').filter { '=' in it }.associate {
     val pair = it.split('=', limit = 2)
     URLDecoder.decode(pair[0], Charsets.UTF_8) to URLDecoder.decode(pair[1], Charsets.UTF_8)
   }
 
-  private fun RecordedRequest.json() = wireJson.parseToJsonElement(checkNotNull(body).utf8()).jsonObject
+  private fun RecordedRequest.json() = wireJson.parseToJsonElement(body).jsonObject
+
+  private class RecordedRequest(val target: String, val headers: Headers, val body: String)
+  private class Stub(val body: String, val status: HttpStatusCode, val headers: Headers)
+
+  private class WireFixture : Closeable {
+    private val replies = ArrayDeque<Stub>()
+    private val requests = ArrayDeque<RecordedRequest>()
+    private val clients = mutableListOf<KtorWire>()
+    var requestCount = 0
+      private set
+    private val engine = MockEngine { request ->
+      requests.addLast(RecordedRequest(request.url.encodedPathAndQuery, request.headers, request.body.toByteArray().decodeToString()))
+      requestCount++
+      val reply = replies.removeFirst()
+      respond(reply.body, reply.status, reply.headers)
+    }
+
+    fun url(path: String) = Url("http://127.0.0.1:18765" + path)
+    fun request() = requests.removeFirst()
+    fun respond(body: String, vararg cookies: String) {
+      val headers = HeadersBuilder().apply { cookies.forEach { append(HttpHeaders.SetCookie, it) } }.build()
+      replies.addLast(Stub(body, HttpStatusCode.OK, headers))
+    }
+    fun redirect(location: String, status: HttpStatusCode = HttpStatusCode.Found, vararg cookies: String) {
+      val headers = HeadersBuilder().apply {
+        append(HttpHeaders.Location, location)
+        cookies.forEach { append(HttpHeaders.SetCookie, it) }
+      }.build()
+      replies.addLast(Stub("", status, headers))
+    }
+    fun wire(mediaType: String, jar: PortalCookies? = null, redirects: ((Url) -> Boolean)? = null) =
+      KtorWire(mediaType, jar, redirects, engine).also(clients::add)
+    override fun close() {
+      clients.forEach(KtorWire::close)
+      engine.close()
+    }
+  }
 }

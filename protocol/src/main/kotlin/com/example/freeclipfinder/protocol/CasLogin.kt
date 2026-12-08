@@ -1,9 +1,8 @@
 package com.example.freeclipfinder.protocol
 
+import io.ktor.http.URLBuilder
+import io.ktor.http.Url
 import kotlinx.serialization.json.*
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 data class LoginSite(val loginId: String, val siteId: String)
 
@@ -16,9 +15,9 @@ data class LoginEndpoints(
   val login = "$cas/CAS/portal/login.html"
   val portalLogin = "$portal/others/login.action"
   val redirect = "$portal/homeTransit"
-  private val origins = listOf(cas, portal, oauth, oauth1).map { it.toHttpUrl() }
+  private val origins = listOf(cas, portal, oauth, oauth1).map(::Url)
 
-  fun allowed(url: HttpUrl) = origins.any { it.scheme == url.scheme && it.host == url.host && it.port == url.port }
+  fun allowed(url: Url) = origins.any { it.sameOrigin(url) }
 }
 
 class LoginThrottle(
@@ -90,11 +89,11 @@ class CasLogin(
       get(callback)
       oauth()
       get(endpoints.portal + "/home")
-      val fields = cookies.fields(endpoints.portal.toHttpUrl())
+      val fields = cookies.fields(Url(endpoints.portal))
       if (listOf("token", "loginID", "siteID", "CSRFToken").any { fields[it].isNullOrBlank() } ||
         !PortalCookies.valid(fields)) throw ProtocolException("LOGIN_NOT_LANDED", Problem.LOGIN)
       return cookies.records().filter { record ->
-        val portal = endpoints.portal.toHttpUrl()
+        val portal = Url(endpoints.portal)
         portal.host == record.host || portal.host.endsWith("." + record.host)
       }
     }
@@ -151,9 +150,9 @@ class CasLogin(
         put("scope", "openid")
         put("lang", "zh-cn")
       }
-      val referer = (endpoints.oauth + "/oauth2/v3/authorize").toHttpUrl().newBuilder().apply {
-        parameters.forEach { (key, value) -> addQueryParameter(key, value.stringValue()) }
-      }.build().toString()
+      val referer = URLBuilder(endpoints.oauth + "/oauth2/v3/authorize").apply {
+        parameters.forEach { (key, value) -> wireParameter(key, checkNotNull(value.stringValue())) }
+      }.buildString()
       val headers = xhr(endpoints.oauth, referer) + mapOf(
         "interfaceVersion" to "v3", "fromLoginAuth" to "false", "Content-Type" to "application/json",
       )
@@ -161,24 +160,26 @@ class CasLogin(
       val signature = ways.obj("signatureInfo") ?: malformed("signatureInfo")
       val start = ways.obj("loginInteractInfo")?.obj("cas")?.required("casLoginRedirectUrl") ?: malformed("casLoginRedirectUrl")
       val bridge = get(start, headers - "Content-Type")
-      val ticket = safeUrl(bridge.url).queryParameter("ticket") ?: bridgeTicket(bridge)
+      val ticket = safeUrl(bridge.url).parameters["ticket"] ?: bridgeTicket(bridge)
       val payload = buildJsonObject {
         signature.forEach { (key, value) -> put(key, value) }
         put("ticket", ticket)
         put("siteID", "1")
         put("countryCode", "CN")
       }
-      val loginUrl = (endpoints.oauth1 + "/oauth2/ajax/login").toHttpUrl().newBuilder()
-        .addQueryParameter("reflushCode", random.reflush()).addQueryParameter("display", "page").build()
-      val auth = checked(transport.postJson(loginUrl.toString(), headers, payload).json()).required("code")
-      val homeTransit = auth.toHttpUrlOrNull()?.let { safeUrl(auth).toString() }
-        ?: endpoints.redirect.toHttpUrl().newBuilder().addQueryParameter("code", auth).build().toString()
+      val loginUrl = URLBuilder(endpoints.oauth1 + "/oauth2/ajax/login").apply {
+        wireParameter("reflushCode", random.reflush())
+        wireParameter("display", "page")
+      }.buildString()
+      val auth = checked(transport.postJson(loginUrl, headers, payload).json()).required("code")
+      val homeTransit = wireUrlOrNull(auth)?.let { safeUrl(auth).toString() }
+        ?: URLBuilder(endpoints.redirect).apply { wireParameter("code", auth) }.buildString()
       get(homeTransit)
     }
 
     private suspend fun bridgeTicket(bridge: WireReply): String {
       val url = safeUrl(bridge.url)
-      fun parameter(name: String): String? = url.queryParameter(name) ?: htmlValue(bridge.body, name)
+      fun parameter(name: String): String? = url.parameters[name] ?: htmlValue(bridge.body, name)
       val service = parameter("service") ?: malformed("loginAuth.service")
       safeUrl(service)
       val context = Context(service, parameter("scope") ?: "openid",
@@ -191,17 +192,19 @@ class CasLogin(
         tokens(ajax("login/getPageInfo", mapOf("pageName" to "login"), context))
       }
       val response = get(authorize(context, pageTokens))
-      return safeUrl(response.url).queryParameter("ticket") ?: malformed("ticket")
+      return safeUrl(response.url).parameters["ticket"] ?: malformed("ticket")
     }
 
     private suspend fun ajax(action: String, extra: Map<String, String> = emptyMap(), context: Context? = null): JsonObject {
-      val url = (endpoints.cas + "/CAS/IDM_W/ajaxHandler/" + action).toHttpUrl().newBuilder()
-        .addQueryParameter("reflushCode", random.reflush()).addQueryParameter("cVersion", version).build()
+      val url = URLBuilder(endpoints.cas + "/CAS/IDM_W/ajaxHandler/" + action).apply {
+        wireParameter("reflushCode", random.reflush())
+        wireParameter("cVersion", version)
+      }.buildString()
       val form = mapOf(
         "reqClientType" to (context?.clientType ?: "1"), "loginChannel" to (context?.channel ?: "1000002"),
         "clientID" to "4805300", "lang" to "zh-cn", "languageCode" to "zh-cn",
       ) + extra
-      return checked(transport.postForm(url.toString(), xhr(endpoints.cas, context?.referer ?: endpoints.login), form).json())
+      return checked(transport.postForm(url, xhr(endpoints.cas, context?.referer ?: endpoints.login), form).json())
     }
 
     private fun checked(root: JsonObject): JsonObject {
@@ -217,7 +220,7 @@ class CasLogin(
         code in riskCodes -> Problem.THROTTLED
         else -> Problem.LOGIN
       }
-      val secrets = listOf(password, user) + cookies.fields(endpoints.portal.toHttpUrl()).values
+      val secrets = listOf(password, user) + cookies.fields(Url(endpoints.portal)).values
       throw ProtocolException(code ?: "twoFactorList", problem, responseDescription(desc, secrets))
     }
 
@@ -231,8 +234,8 @@ class CasLogin(
 
   private class Context(val service: String, val scope: String, val clientType: String, val channel: String, val referer: String)
 
-  private fun safeUrl(url: String): HttpUrl =
-    url.toHttpUrlOrNull()?.takeIf { endpoints.allowed(it) && it.username.isEmpty() && it.password.isEmpty() }
+  private fun safeUrl(url: String): Url =
+    wireUrlOrNull(url)?.takeIf { endpoints.allowed(it) && !it.hasCredentials }
       ?: throw ProtocolException("LOGIN_REDIRECT", Problem.FORMAT)
 
   private fun xhr(origin: String, referer: String) = mapOf(

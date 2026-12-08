@@ -18,15 +18,19 @@ dependencies {
   api(libs.kotlinx.serialization.json)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.bouncycastle)
-  api(libs.okhttp.core)
+  api(libs.ktor.http)
+  implementation(libs.ktor.client.cio)
+  implementation(libs.ktor.client.encoding)
+  implementation(libs.kotlinx.io.core)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  testImplementation(libs.okhttp.mockwebserver)
+  testImplementation(libs.ktor.client.mock)
+  testImplementation(libs.ktor.server.cio)
 }
 
 tasks.register<JavaExec>("mockWalkthrough") {
   group = "verification"
-  description = "Runs the local MockWebServer fixture used by the Android debug build."
+  description = "Runs the local Ktor CIO fixture used by the Android debug build."
   classpath = sourceSets.test.get().runtimeClasspath
   mainClass.set("com.example.freeclipfinder.protocol.MockWalkthrough")
 }

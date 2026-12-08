@@ -2,13 +2,13 @@ package com.example.freeclipfinder.data
 
 import android.os.Build
 import com.example.freeclipfinder.protocol.*
+import io.ktor.http.Url
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @Singleton
 class FinderRepository @Inject constructor(
@@ -19,13 +19,13 @@ class FinderRepository @Inject constructor(
 ) {
   private val session = Mutex()
   private val throttle = LoginThrottle(reserve = local::reserveLogin)
-  private val portalBase = servers.portal.toHttpUrl()
+  private val portalBase = Url(servers.portal)
   private val cookies by lazy { PortalCookies(secrets.cookies(), secrets::updateCookies) }
   private val portal by lazy {
-    PortalApi(RetrofitWire(servers.portal, "application/json;charset=UTF-8", cookies), cookies, servers.portal.removeSuffix("/"))
+    PortalApi(KtorWire("application/json;charset=UTF-8", cookies), cookies, servers.portal.removeSuffix("/"))
   }
   private val network = FindNetworkApi(
-    RetrofitWire(servers.network, "application/json; charset=UTF-8"),
+    KtorWire("application/json; charset=UTF-8"),
     {
       val localIds = local.networkIds()
       NetworkIdentity(localIds.aaid, localIds.udid, Build.MODEL.ifBlank { "Android" }, local.token())
@@ -46,8 +46,9 @@ class FinderRepository @Inject constructor(
   suspend fun login(account: String, password: String, select: suspend (List<LoginSite>) -> LoginSite) {
     val staging = PortalCookies()
     val endpoints = servers.login
-    val login = CasLogin(RetrofitWire(endpoints.cas, "application/json", staging, endpoints::allowed), staging, throttle, endpoints)
-    val records = login.login(account, password, local.settings().deviceId, local::fingerprint, select)
+    val records = KtorWire("application/json", staging, endpoints::allowed).use { wire ->
+      CasLogin(wire, staging, throttle, endpoints).login(account, password, local.settings().deviceId, local::fingerprint, select)
+    }
     session.withLock {
       switchCookies(records)
       local.rememberLogin(account.trim(), cookieMode = false)

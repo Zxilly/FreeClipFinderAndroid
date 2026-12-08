@@ -59,9 +59,6 @@ kotlin {
 
 dependencies {
   implementation(project(":protocol"))
-  implementation(libs.retrofit.core)
-  implementation(libs.retrofit.serialization)
-  implementation(libs.okhttp.core)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.datastore.preferences)
@@ -69,7 +66,6 @@ dependencies {
   implementation(libs.hilt.android)
   ksp(libs.hilt.compiler)
   ksp(libs.androidx.room.compiler)
-  testImplementation(libs.okhttp.mockwebserver)
   testImplementation(libs.robolectric)
   testImplementation(libs.androidx.test.core)
   val composeBom = platform(libs.androidx.compose.bom)

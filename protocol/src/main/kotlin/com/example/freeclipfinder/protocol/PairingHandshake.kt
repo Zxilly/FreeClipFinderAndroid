@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.io.readIntLe
 
 interface PairingLink {
   suspend fun exchange(command: Int, payload: ByteArray, key: ByteArray? = null): ByteArray
@@ -76,7 +77,7 @@ class PairingHandshake(
 
       val finish = link.exchange(BleCommands.FINISH_CONFIGURATION, field(BleCommands.CONFIGURATION_FINISH_TLV, byteArrayOf(0)))
       if (finish.isEmpty()) malformed("finishConfiguration")
-      BleFrames.checkResult(finish.wireByte(0))
+      BleFrames.checkResult(finish.wireSource().readOctet())
       val bindTime = network.end(session, clock())
       ended = true
       val records = c2.fids.zip(tagKeys).map { (fid, tag) ->
@@ -135,6 +136,7 @@ class PairingHandshake(
     if (value.isEmpty()) malformed("findNetworkVersion")
     if (value.all { it in 0x21..0x7e }) return value.decodeToString()
     if (value.size > 4) malformed("findNetworkVersion")
-    return value.foldIndexed(0L) { index, number, byte -> number or ((byte.toLong() and 255) shl (8 * index)) }.toString()
+    return value.wireSource().apply { repeat(Int.SIZE_BYTES - value.size) { writeByte(0) } }
+      .readIntLe().toUInt().toString()
   }
 }
