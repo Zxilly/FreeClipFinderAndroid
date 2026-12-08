@@ -1,6 +1,9 @@
 package dev.zxilly.freeclipfinder.data
 
+import android.app.KeyguardManager
+import android.content.Context
 import android.os.Build
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.zxilly.freeclipfinder.model.DeviceEntry
 import dev.zxilly.freeclipfinder.model.LocationResult
 import dev.zxilly.freeclipfinder.model.LoginSite
@@ -22,6 +25,10 @@ import dev.zxilly.freeclipfinder.protocol.PairingRecord
 import dev.zxilly.freeclipfinder.protocol.PairingStage
 import dev.zxilly.freeclipfinder.protocol.PortalApi
 import dev.zxilly.freeclipfinder.protocol.PortalSession
+import dev.zxilly.freeclipfinder.protocol.StAuthDevice
+import dev.zxilly.freeclipfinder.protocol.silentToken
+import dev.zxilly.freeclipfinder.protocol.stAuth
+import dev.zxilly.freeclipfinder.protocol.usableServiceToken
 import io.ktor.http.Url
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,20 +42,30 @@ class FinderRepository @Inject constructor(
     private val local: LocalState,
     private val secrets: SecretStore,
     private val keys: PairingKeys,
-    private val servers: ServerConfiguration
+    private val servers: ServerConfiguration,
+    @param:ApplicationContext private val context: Context
 ) : PairingGateway {
     private val session = Mutex()
+    private var legacyTokenCleared = false
     private val throttle = LoginThrottle(reserve = local::reserveLogin)
     private val portalBase = servers.portal
     private val cookies by lazy { PortalCookies(secrets.cookies(), secrets::updateCookies) }
     private val portal by lazy {
         PortalApi(KtorWire("application/json;charset=UTF-8", cookies), cookies, portalBase)
     }
+    private val tokenWire by lazy { KtorWire("application/json") }
+    private val refreshWire by lazy { KtorWire("application/json", cookies) }
+    private val accountTokens = AccountTokens(
+        secrets::baseServiceToken,
+        secrets::setBaseServiceToken,
+        exchange = { st, uuid, siteId -> silentToken(tokenWire, st, uuid, siteId) },
+        refresh = { st, device -> stAuth(refreshWire, st, device) }
+    )
     private val network = FindNetworkApi(
         KtorWire("application/json; charset=UTF-8"),
         {
             val localIds = local.networkIds()
-            NetworkIdentity(localIds.aaid, localIds.udid, Build.MODEL.ifBlank { "Android" }, local.token())
+            NetworkIdentity(localIds.aaid, localIds.udid, Build.MODEL.ifBlank { "Android" }, userAccessToken(localIds.aaid))
         },
         servers.network
     )
@@ -57,9 +74,15 @@ class FinderRepository @Inject constructor(
 
     suspend fun sessionStatus(): SessionStatus = session.withLock {
         withContext(Dispatchers.IO) {
-            val valid = PortalSession.valid(cookies.fields(portalBase))
+            val fields = cookies.fields(portalBase)
+            if (!legacyTokenCleared) {
+                local.clearLegacyAccessToken()
+                if (secrets.baseServiceToken() == null) accountTokens.capturePortalToken(fields)
+                legacyTokenCleared = true
+            }
+            val valid = PortalSession.valid(fields)
             val elapsed = System.currentTimeMillis() - secrets.sessionOpened()
-            SessionStatus(valid, (7 * 24 * 60 * 60_000L - elapsed).coerceAtLeast(0), local.hasToken())
+            SessionStatus(valid, (7 * 24 * 60 * 60_000L - elapsed).coerceAtLeast(0), accountTokens.available())
         }
     }
 
@@ -85,15 +108,19 @@ class FinderRepository @Inject constructor(
 
     private suspend fun switchCookies(records: List<CookieRecord>) = withContext(Dispatchers.IO) {
         val previous = secrets.sessionUser()
-        val current = PortalCookies(records).fields(portalBase)["USER_ID"]
-        if (previous != null && previous != current) local.setToken("")
+        val fields = PortalCookies(records).fields(portalBase)
+        val current = PortalSession.user(fields)
+        accountTokens.invalidate()
+        if (previous != null && previous != current) accountTokens.set(null)
         cookies.replace(records)
         secrets.sessionOpened(System.currentTimeMillis(), current)
+        // WebView and CAS both carry the candidate in the portal's token cookie.
+        accountTokens.capturePortalToken(fields)
     }
 
     suspend fun logout() = session.withLock {
         withContext(Dispatchers.IO) {
-            local.setToken("")
+            accountTokens.invalidate()
             cookies.replace(emptyList())
             secrets.clearSession()
         }
@@ -101,8 +128,8 @@ class FinderRepository @Inject constructor(
 
     suspend fun setToken(value: String) = session.withLock {
         val trimmed = value.trim()
-        if (trimmed.any { it !in '!'..'~' }) throw ProtocolException("TOKEN_FORMAT", Problem.TOKEN)
-        local.setToken(trimmed)
+        if (trimmed.isNotEmpty() && !usableServiceToken(trimmed)) throw ProtocolException("TOKEN_FORMAT", Problem.TOKEN)
+        withContext(Dispatchers.IO) { accountTokens.set(trimmed.ifEmpty { null }) }
     }
 
     suspend fun refreshMinutes(value: Int) = local.refreshMinutes(value)
@@ -117,7 +144,7 @@ class FinderRepository @Inject constructor(
     override suspend fun pair(link: PairingLink, address: String, displayName: String, stage: (PairingStage) -> Unit): List<PairingRecord> = session.withLock {
         withContext(Dispatchers.IO) {
             val ownerId = pairingOwner()
-            if (!local.hasToken()) throw ProtocolException("TOKEN_REQUIRED", Problem.TOKEN)
+            accountTokens.requireServiceToken()
             PairingHandshake(network).bind(
                 link,
                 displayName,
@@ -157,17 +184,33 @@ class FinderRepository @Inject constructor(
         }
     }
 
-    private fun pairingOwner(): String {
+    private suspend fun userAccessToken(uuid: String): String {
         val fields = cookies.fields(portalBase)
+        val owner = pairingOwner(fields)
+        val siteId = fields["siteID"]?.takeIf { it.isNotBlank() && it.all(Char::isDigit) } ?: "1"
+        val device = StAuthDevice(
+            uuid = uuid,
+            deviceId = uuid,
+            deviceType = "9",
+            terminalType = Build.MODEL.ifBlank { "unknown" },
+            deviceSecure = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        )
+        return accountTokens.accessToken(owner, siteId, device)
+    }
+
+    private fun pairingOwner(fields: Map<String, String> = cookies.fields(portalBase)): String {
         if (!PortalSession.valid(fields)) throw ProtocolException("990", Problem.REAUTH)
-        return fields.getValue("USER_ID")
+        return PortalSession.user(fields) ?: throw ProtocolException("990", Problem.REAUTH)
     }
 
     private suspend fun <T> portalOperation(block: suspend () -> T): T = session.withLock {
         try {
             withContext(Dispatchers.IO) { block() }
         } catch (error: ProtocolException) {
-            if (error.problem == Problem.REAUTH && error.code == "990") withContext(Dispatchers.IO) { cookies.replace(emptyList()) }
+            if (error.problem == Problem.REAUTH && error.code == "990") {
+                accountTokens.invalidate()
+                withContext(Dispatchers.IO) { cookies.replace(emptyList()) }
+            }
             throw error
         }
     }

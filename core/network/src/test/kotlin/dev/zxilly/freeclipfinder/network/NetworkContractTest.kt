@@ -35,7 +35,6 @@ import java.io.Closeable
 import java.net.URLDecoder
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,15 +135,22 @@ class NetworkContractTest {
             assertEquals("/callback?ticket=cas", requests[8].target)
             assertEquals("navigate", requests[8].headers["Sec-Fetch-Mode"])
             assertEquals("/callback-complete", requests[9].target)
-            assertEquals("/oauth2/ajax/getLoginWay", requests[10].target)
+            assertTrue(requests[10].target.startsWith("/oauth2/ajax/getLoginWay?reflushCode=0."))
             assertEquals("v3", requests[10].headers["interfaceVersion"])
-            assertEquals("openid", requests[10].json().text("scope"))
-            assertEquals("$base/homeTransit", requests[10].json().text("redirect_uri"))
-            assertFalse(requests[10].json().getValue("client_id").jsonPrimitive.isString)
+            assertTrue(requests[10].headers[HttpHeaders.ContentType]!!.startsWith("application/x-www-form-urlencoded"))
+            assertEquals("openid", requests[10].form()["scope"])
+            assertEquals("$base/homeTransit", requests[10].form()["redirect_uri"])
+            assertEquals("4805300", requests[10].form()["client_id"])
             assertEquals("/ticket", requests[11].target)
+            assertEquals("empty", requests[11].headers["Sec-Fetch-Dest"])
+            assertEquals("cors", requests[11].headers["Sec-Fetch-Mode"])
+            assertEquals("same-site", requests[11].headers["Sec-Fetch-Site"])
             assertEquals("/ticket-complete?ticket=oauth-fixture", requests[12].target)
-            assertEquals("oauth-fixture", requests[13].json().text("ticket"))
-            assertEquals("sig", requests[13].json().text("signature"))
+            assertEquals("oauth-fixture", requests[13].form()["ticket"])
+            assertEquals("sig", requests[13].form()["signature"])
+            assertEquals("1", requests[13].form()["siteID"])
+            assertEquals("CN", requests[13].form()["countryCode"])
+            assertTrue(requests[13].target.startsWith("/oauth2/ajax/login?reflushCode=0."))
             assertTrue(requests[13].target.endsWith("&display=page"))
             assertEquals("/homeTransit?code=bare-code", requests[14].target)
             assertEquals("/home", requests[15].target)
@@ -183,7 +189,7 @@ class NetworkContractTest {
             assertEquals("bridgePage", requests[10].form()["pageToken"])
             assertEquals("Me@Example.net", requests[12].form()["userAccount"])
             assertEquals(service, requests[13].form()["service"])
-            assertEquals("bridged", requests[15].json().text("ticket"))
+            assertEquals("bridged", requests[15].form()["ticket"])
             assertEquals("/homeTransit?code=full-url", requests[16].target)
         }
     }

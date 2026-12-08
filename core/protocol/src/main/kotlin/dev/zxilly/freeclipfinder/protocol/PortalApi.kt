@@ -233,7 +233,7 @@ class PortalApi(
             append(HttpHeaders.UserAgent, USER_AGENT)
             if (post) append(HttpHeaders.ContentType, "application/json;charset=UTF-8")
             append("CSRFToken", PortalSession.csrf(fields)!!)
-            append("userId", fields.getValue("USER_ID"))
+            append("userId", PortalSession.user(fields) ?: malformed("USER_ID"))
             append("x-hw-framework-type", if (bell) "0" else "web")
             append("x-hw-need-location", "1")
             append("x-hw-trace-id", trace)

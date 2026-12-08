@@ -23,9 +23,7 @@ import java.security.MessageDigest
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 
 private val Context.settings by preferencesDataStore(name = "finder")
 
@@ -34,8 +32,7 @@ class NetworkIds(val aaid: String, val udid: String)
 
 @Singleton
 class LocalState @Inject constructor(
-    @param:ApplicationContext private val context: Context,
-    private val cipher: LocalSecretCipher
+    @param:ApplicationContext private val context: Context
 ) {
     suspend fun settings(): FinderSettings {
         val data = context.settings.data.first()
@@ -100,23 +97,9 @@ class LocalState @Inject constructor(
         return reserved
     }
 
-    suspend fun hasToken(): Boolean = context.settings.data.first()[ACCESS_TOKEN] != null
-
-    suspend fun token(): String {
-        val value = context.settings.data.first()[ACCESS_TOKEN] ?: return ""
-        return withContext(Dispatchers.IO) { cipher.decrypt("network", "access_token", value).decodeToString() }
-    }
-
-    suspend fun setToken(value: String) {
-        val encrypted = if (value.isNotBlank()) {
-            withContext(Dispatchers.IO) {
-                cipher.encrypt("network", "access_token", value.encodeToByteArray())
-            }
-        } else {
-            null
-        }
-        context.settings.edit {
-            if (encrypted == null) it.remove(ACCESS_TOKEN) else it[ACCESS_TOKEN] = encrypted
+    suspend fun clearLegacyAccessToken() {
+        if (context.settings.data.first()[LEGACY_ACCESS_TOKEN] != null) {
+            context.settings.edit { it.remove(LEGACY_ACCESS_TOKEN) }
         }
     }
 
@@ -129,7 +112,7 @@ class LocalState @Inject constructor(
         private val AAID = stringPreferencesKey("aaid")
         private val UDID = stringPreferencesKey("udid")
         private val ATTEMPTS = stringPreferencesKey("login_attempts")
-        private val ACCESS_TOKEN = stringPreferencesKey("encrypted_access_token")
+        private val LEGACY_ACCESS_TOKEN = stringPreferencesKey("encrypted_access_token")
         private val SERVER_KEY_VERSION = stringPreferencesKey("find_network_version")
         private val SERVER_KEY_PUBLIC_VERSION = stringPreferencesKey("server_pub_version")
         private val SERVER_KEY_ENCRYPTION = stringPreferencesKey("server_pub_encryption")
@@ -156,6 +139,13 @@ class SecretStore @Inject constructor(@param:ApplicationContext private val cont
         if (cookies.isEmpty()) remove(COOKIES) else putString(COOKIES, wireJson.encodeToString(cookies))
     }
 
+    fun baseServiceToken(): String? = preferences.getString(BASE_ST, null)
+
+    fun setBaseServiceToken(value: String?) = write {
+        // An explicit clear must survive a restart with the same imported cookies.
+        putString(BASE_ST, value.orEmpty())
+    }
+
     fun sessionOpened(): Long = preferences.getLong(SESSION_STARTED, 0L)
     fun sessionUser(): String? = preferences.getString(SESSION_USER, null)
     fun sessionOpened(time: Long, user: String?) = write {
@@ -166,6 +156,7 @@ class SecretStore @Inject constructor(@param:ApplicationContext private val cont
         remove(COOKIES)
         remove(SESSION_STARTED)
         remove(SESSION_USER)
+        remove(BASE_ST)
     }
 
     private fun write(update: SharedPreferences.Editor.() -> Unit) {
@@ -178,6 +169,7 @@ class SecretStore @Inject constructor(@param:ApplicationContext private val cont
 
     companion object {
         private const val COOKIES = "cookie_jar"
+        private const val BASE_ST = "base_service_token"
         private const val SESSION_STARTED = "session_started"
         private const val SESSION_USER = "session_user"
     }

@@ -44,6 +44,17 @@ class BrowserLoginPolicyTest {
     }
 
     @Test
+    fun acceptsTheCamelCaseUserIdCookieSetByTheRealPortal() {
+        // The production portal session names the account cookie "userId" with
+        // a lowercase d; it must be as importable as USER_ID.
+        val harvested = "userId=17572693170; CSRFToken=token==; JSESSIONID=session; token=t; siteID=1; loginID=acc"
+        assertEquals(
+            "userId=17572693170; CSRFToken=token==; JSESSIONID=session; token=t; siteID=1; loginID=acc",
+            BrowserLoginPolicy.importable(harvested)
+        )
+    }
+
+    @Test
     fun importKeepsTheFirstValueAndEmbeddedEquals() {
         assertEquals(
             "USER_ID=current; CSRFToken=csrf==; JSESSIONID=session",

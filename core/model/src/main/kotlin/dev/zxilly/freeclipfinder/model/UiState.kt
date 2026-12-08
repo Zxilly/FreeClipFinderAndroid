@@ -13,5 +13,5 @@ fun asProtocol(error: Exception): ProtocolException = when (error) {
     is ProtocolException -> error
     is SecurityException -> ProtocolException("PERMISSION_REQUIRED", Problem.ACCESS)
     is IOException -> ProtocolException("IO", Problem.NETWORK)
-    else -> ProtocolException("LOCAL_ERROR", Problem.PROTOCOL)
+    else -> ProtocolException(error.javaClass.simpleName.ifBlank { "LOCAL_ERROR" }, Problem.PROTOCOL, error.message)
 }

@@ -68,10 +68,23 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
 
     suspend fun <T> use(address: String, block: suspend (Link) -> T): T = connections.withLock {
         val device = adapter().getRemoteDevice(address)
-        Link().use { link ->
-            link.connect(context, device)
-            block(link)
+        // Fresh advertisements are short-lived: the peripheral may refuse or
+        // drop the first LE connection attempt, so retry the link a few times
+        // before reporting the device unreachable.
+        var last: ProtocolException = ProtocolException("GATT_CONNECT", Problem.OFFLINE)
+        repeat(3) { attempt ->
+            val link = Link()
+            try {
+                return link.use { candidate ->
+                    candidate.connect(context, device)
+                    return@use block(candidate)
+                }
+            } catch (error: ProtocolException) {
+                last = error
+                android.util.Log.w("FinderGatt", "attempt ${attempt + 1} to $address failed: ${error.code}")
+            }
         }
+        throw last
     }
 
     private fun adapter(): BluetoothAdapter {
@@ -96,16 +109,19 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
 
         private val callback = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                android.util.Log.i("FinderGatt", "state status=$status newState=$newState")
                 if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
                     fail("GATT_CONNECTION_$status")
                 } else if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    if (!gatt.requestMtu(512)) discover(gatt)
+                    // Discover immediately: gating discovery on the MTU exchange
+                    // hangs on peripheral stacks that defer the MTU callback until
+                    // after discovery has run.
+                    discover(gatt)
                 }
             }
 
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                 if (status == BluetoothGatt.GATT_SUCCESS) this@Link.mtu = mtu
-                discover(gatt)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -146,6 +162,9 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
             }
             val status = waitFor("GATT_SUBSCRIBE_TIMEOUT") { descriptorWritten.await() }
             if (status != BluetoothGatt.GATT_SUCCESS) throw ProtocolException("GATT_SUBSCRIBE_$status", Problem.OFFLINE)
+            // Best effort only: a larger MTU means fewer writes for large frames,
+            // and the link works at any MTU because frames chunk per write.
+            connection?.requestMtu(512)
         }
 
         override suspend fun send(command: Int, payload: ByteArray, key: ByteArray) {

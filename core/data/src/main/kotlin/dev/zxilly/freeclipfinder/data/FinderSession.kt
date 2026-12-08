@@ -97,6 +97,11 @@ class FinderSession @Inject constructor(private val repository: FinderRepository
     }
 
     fun report(error: Exception): ProtocolException {
+        android.util.Log.e(
+            "FinderError",
+            "operation failed: ${error.javaClass.name}: ${error.message}",
+            error
+        )
         val problem = asProtocol(error)
         if (problem.problem == Problem.REAUTH && problem.code == "990") {
             mutableState.update {

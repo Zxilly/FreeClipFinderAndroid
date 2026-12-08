@@ -11,9 +11,15 @@ interface PortalSession {
     companion object {
         private val csrfNames = listOf("CSRFToken", "hicloud_csrf", "csrf_token")
 
+        // The portal sets the account cookie as USER_ID or userId depending on
+        // the login path; both name the same field.
+        private val userNames = listOf("USER_ID", "userId")
+
         fun csrf(fields: Map<String, String>): String? = csrfNames.firstNotNullOfOrNull { fields[it]?.takeIf(String::isNotBlank) }
 
-        fun valid(fields: Map<String, String>): Boolean = csrf(fields) != null && !fields["USER_ID"].isNullOrBlank() &&
+        fun user(fields: Map<String, String>): String? = userNames.firstNotNullOfOrNull { fields[it]?.takeIf(String::isNotBlank) }
+
+        fun valid(fields: Map<String, String>): Boolean = csrf(fields) != null && user(fields) != null &&
             (!fields["JSESSIONID"].isNullOrBlank() || !fields["hwwafsesid"].isNullOrBlank())
     }
 }

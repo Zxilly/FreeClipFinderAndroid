@@ -4,13 +4,12 @@ import dev.zxilly.freeclipfinder.model.LoginSite
 import dev.zxilly.freeclipfinder.model.Problem
 import dev.zxilly.freeclipfinder.model.ProtocolException
 import dev.zxilly.freeclipfinder.model.WireReply
-import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.URLBuilder
 import io.ktor.http.Url
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 data class LoginEndpoints(
@@ -164,36 +163,45 @@ class CasLogin(
         }
 
         private suspend fun oauth() {
-            val parameters = buildJsonObject {
-                put("response_type", "code")
-                put("client_id", 4805300)
-                put("redirect_uri", endpoints.redirect.wireValue())
-                put("access_type", "offline")
-                put("scope", "openid")
-                put("lang", "zh-cn")
-            }
+            // The OAuth service only accepts form-encoded bodies; a JSON body is
+            // rejected with HTTP 400. CAS ajax endpoints accept both.
+            val parameters = linkedMapOf(
+                "response_type" to "code",
+                "client_id" to "4805300",
+                "redirect_uri" to endpoints.redirect.wireValue(),
+                "access_type" to "offline",
+                "scope" to "openid",
+                "lang" to "zh-cn"
+            )
             val referer = URLBuilder(endpoints.oauth.route("/oauth2/v3/authorize")).apply {
-                parameters.forEach { (key, value) -> wireParameter(key, checkNotNull(value.stringValue())) }
+                parameters.forEach { (key, value) -> wireParameter(key, value) }
             }.buildString()
             val headers = Headers.build {
                 appendAll(xhr(endpoints.oauth, referer))
                 append("interfaceVersion", "v3")
                 append("fromLoginAuth", "false")
-                append(HttpHeaders.ContentType, "application/json")
             }
-            val ways = checked(transport.postJson(endpoints.oauth.route("/oauth2/ajax/getLoginWay"), headers, parameters).json())
+            val wayUrl = URLBuilder(endpoints.oauth.route("/oauth2/ajax/getLoginWay")).apply {
+                wireParameter("reflushCode", random.reflush())
+            }.build()
+            val ways = checked(transport.postForm(wayUrl, headers, parameters).json())
             val signature = ways.obj("signatureInfo") ?: malformed("signatureInfo")
             val start = ways.obj("loginInteractInfo")?.obj("cas")?.required("casLoginRedirectUrl") ?: malformed("casLoginRedirectUrl")
+            // CAS answers an XHR differently from a navigation: present this hop
+            // as a same-site fetch, or the service replies with the loginAuth
+            // HTML shell instead of the ticket.
             val bridge = get(
                 safeUrl(start),
                 Headers.build {
                     appendAll(headers)
-                    remove(HttpHeaders.ContentType)
+                    append("Sec-Fetch-Dest", "empty")
+                    append("Sec-Fetch-Mode", "cors")
+                    append("Sec-Fetch-Site", "same-site")
                 }
             )
             val ticket = checkedUrl(bridge.url).parameters["ticket"] ?: bridgeTicket(bridge)
-            val payload = buildJsonObject {
-                signature.forEach { (key, value) -> put(key, value) }
+            val payload = buildMap {
+                signature.forEach { (key, value) -> put(key, value.jsonPrimitive.content) }
                 put("ticket", ticket)
                 put("siteID", "1")
                 put("countryCode", "CN")
@@ -202,7 +210,7 @@ class CasLogin(
                 wireParameter("reflushCode", random.reflush())
                 wireParameter("display", "page")
             }.build()
-            val auth = checked(transport.postJson(loginUrl, headers, payload).json()).required("code")
+            val auth = checked(transport.postForm(loginUrl, headers, payload).json()).required("code")
             val homeTransit = wireUrlOrNull(auth)?.let(::checkedUrl)
                 ?: URLBuilder(endpoints.redirect).apply { wireParameter("code", auth) }.build()
             get(homeTransit)
@@ -293,7 +301,7 @@ class CasLogin(
     companion object {
         const val PORTAL_SCOPE = "https://www.huawei.com/auth/account/pwdlowlogin"
         const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
-        private val verificationCodes = setOf("10012072", "70002080", "70008800", "70008804")
+        private val verificationCodes = setOf("10012072", "10002080", "70002080", "70008800", "70008804")
         private val riskCodes = setOf("10000201", "10000202", "10001201")
 
         private val navigation = Headers.build {

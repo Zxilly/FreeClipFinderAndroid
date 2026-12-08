@@ -59,11 +59,21 @@ internal fun BrowserLoginScreen(onCookie: (String) -> Unit, onLeave: (Int) -> Un
     BackHandler { leave(R.string.login_browser_cancelled) }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var loggedState = false
             val cookie = withTimeoutOrNull(300_000) {
                 var candidate: String? = null
                 while (!finished && candidate == null) {
                     if (committedTrustedPage) {
-                        candidate = cookies.getCookie(BrowserLoginPolicy.PORTAL_PAGE)?.let(BrowserLoginPolicy::importable)
+                        val raw = cookies.getCookie(BrowserLoginPolicy.PORTAL_PAGE)
+                        candidate = raw?.let(BrowserLoginPolicy::importable)
+                        if (candidate == null && raw != null && !loggedState) {
+                            loggedState = true
+                            android.util.Log.w(
+                                "FinderBrowser",
+                                "portal cookies not importable: " + raw.split(";").map { it.substringBefore('=').trim() }
+                                    .filter(String::isNotBlank).joinToString(",")
+                            )
+                        }
                     }
                     if (candidate == null) delay(400)
                 }
@@ -138,15 +148,21 @@ internal fun BrowserLoginScreen(onCookie: (String) -> Unit, onLeave: (Int) -> Un
 
                             private fun updateHost(url: String): Boolean {
                                 if (!BrowserLoginPolicy.allows(url)) {
+                                    android.util.Log.w("FinderBrowser", "blocked navigation: $url")
                                     leave(R.string.login_browser_blocked)
                                     return false
                                 }
                                 host = url.toUri().host.orEmpty()
+                                android.util.Log.i("FinderBrowser", "committed: $url")
                                 return true
                             }
                         }
                         // The application's encrypted session storage is separate from WebView cookies.
-                        cookies.removeAllCookies { if (!finished && browser === view) view.loadUrl(BrowserLoginPolicy.PORTAL_PAGE) }
+                        // Never gate the first load on the cookie-clear callback: if the cookie
+                        // store is mid-recovery the callback may never fire and the page would
+                        // never load. Clear fire-and-forget, then load immediately.
+                        cookies.removeAllCookies(null)
+                        if (!finished) view.loadUrl(BrowserLoginPolicy.PORTAL_PAGE)
                     }
                 },
                 onRelease = { view ->
