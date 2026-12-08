@@ -78,14 +78,14 @@ class DevicesViewModel @Inject constructor(
         listJob = viewModelScope.launch {
             session.perform({ state -> mutableUi.update { it.copy(list = state) } }) {
                 val items = repository.devices()
-                mutableUi.update { it.copy(devices = items) }
+                mutableUi.update { it.copy(devices = items, lastSync = System.currentTimeMillis()) }
             }
         }
     }
 
     fun loadDetail(entry: DeviceEntry) {
         viewModelScope.launch {
-            session.perform({ state -> changeDetail(entry) { it.copy(actions = state) } }) { refreshKeys(entry) }
+            session.perform({ state -> changeDetail(entry) { it.copy(keyStatus = state) } }) { refreshKeys(entry) }
         }
     }
 
@@ -123,6 +123,18 @@ class DevicesViewModel @Inject constructor(
                 if (!stop) startCooldown(entry)
             }
         }
+        changeDetail(entry) {
+            it.copy(
+                ring = if (stop) {
+                    null
+                } else if (near) {
+                    SoundMethod.NEARBY
+                } else {
+                    SoundMethod.REMOTE
+                },
+                sentStop = stop
+            )
+        }
     }
 
     fun unpair(entry: DeviceEntry, fid: String, nearby: Boolean) = detailAction(entry) {
@@ -153,7 +165,7 @@ class DevicesViewModel @Inject constructor(
         cooldowns[entry.key] = viewModelScope.launch {
             do {
                 val remaining = ((repository.ringRemainingMillis(entry) + 999) / 1_000).toInt()
-                changeDetail(entry) { it.copy(cooldown = remaining) }
+                changeDetail(entry) { it.copy(cooldown = remaining, ring = if (remaining == 0 && it.ring == SoundMethod.REMOTE) null else it.ring) }
                 if (remaining > 0) delay(250)
             } while (remaining > 0)
         }
@@ -173,7 +185,8 @@ class DevicesViewModel @Inject constructor(
 data class DevicesUi(
     val devices: List<DeviceEntry> = emptyList(),
     val list: UiState<Unit> = UiState.Idle,
-    val details: Map<String, DetailUi> = emptyMap()
+    val details: Map<String, DetailUi> = emptyMap(),
+    val lastSync: Long? = null
 )
 
 data class DetailUi(
@@ -181,5 +194,10 @@ data class DetailUi(
     val latestLocation: LocationResult? = null,
     val actions: UiState<Unit> = UiState.Idle,
     val keyNames: Map<String, String> = emptyMap(),
-    val cooldown: Int = 0
+    val keyStatus: UiState<Unit> = UiState.Idle,
+    val cooldown: Int = 0,
+    val ring: SoundMethod? = null,
+    val sentStop: Boolean = false
 )
+
+enum class SoundMethod { REMOTE, NEARBY }

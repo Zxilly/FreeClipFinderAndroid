@@ -23,6 +23,8 @@ class LoginViewModel @Inject constructor(
     val ui = session.state
     private val mutableSites = MutableStateFlow<List<LoginSite>>(emptyList())
     val sites = mutableSites.asStateFlow()
+    private val importingBrowser = MutableStateFlow(false)
+    val browserBusy = importingBrowser.asStateFlow()
     private var siteChoice: CompletableDeferred<LoginSite>? = null
     private var loginJob: Job? = null
 
@@ -48,6 +50,18 @@ class LoginViewModel @Inject constructor(
     }
 
     fun paste(cookie: String) = submitLogin { repository.paste(cookie) }
+
+    fun importBrowserCookie(cookie: String) {
+        if (loginJob?.isActive == true) return
+        loginJob = viewModelScope.launch {
+            importingBrowser.value = true
+            try {
+                session.authenticate { repository.paste(cookie) }
+            } finally {
+                importingBrowser.value = false
+            }
+        }
+    }
 
     private fun submitLogin(operation: suspend () -> Unit) {
         if (loginJob?.isActive == true) return

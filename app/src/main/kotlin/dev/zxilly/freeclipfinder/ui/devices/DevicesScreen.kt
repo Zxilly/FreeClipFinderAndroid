@@ -1,293 +1,407 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.zxilly.freeclipfinder.ui.devices
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.MediumFlexibleTopAppBar
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.net.toUri
 import dev.zxilly.freeclipfinder.R
-import dev.zxilly.freeclipfinder.ble.GattClient
 import dev.zxilly.freeclipfinder.ble.R as BleStrings
 import dev.zxilly.freeclipfinder.model.Battery
-import dev.zxilly.freeclipfinder.model.CoordinateSystem
 import dev.zxilly.freeclipfinder.model.DeviceEntry
 import dev.zxilly.freeclipfinder.model.DeviceGroup
 import dev.zxilly.freeclipfinder.model.LocationResult
-import dev.zxilly.freeclipfinder.model.Point
-import dev.zxilly.freeclipfinder.model.Position
 import dev.zxilly.freeclipfinder.model.UiState
-import dev.zxilly.freeclipfinder.ui.components.Content
-import dev.zxilly.freeclipfinder.ui.components.Page
-import dev.zxilly.freeclipfinder.ui.components.Panel
-import dev.zxilly.freeclipfinder.ui.components.StatusFeedback
-import dev.zxilly.freeclipfinder.ui.components.errorText
-import dev.zxilly.freeclipfinder.ui.components.rememberRuntimePermissions
+import dev.zxilly.freeclipfinder.ui.components.FinderButton
+import dev.zxilly.freeclipfinder.ui.components.FinderFeedback
+import dev.zxilly.freeclipfinder.ui.components.FinderIcon
+import dev.zxilly.freeclipfinder.ui.components.FinderLoading
+import dev.zxilly.freeclipfinder.ui.components.StatusPill
+import dev.zxilly.freeclipfinder.ui.theme.AcousticArch
+import dev.zxilly.freeclipfinder.ui.theme.LocalFinderColors
+import dev.zxilly.freeclipfinder.ui.theme.LocalReducedMotion
+import dev.zxilly.freeclipfinder.ui.theme.LocalUiPreferences
+import dev.zxilly.freeclipfinder.ui.theme.acousticGlow
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
 
 @Composable
-fun DeviceListScreen(ui: DevicesUi, refresh: () -> Unit, settings: () -> Unit, bind: () -> Unit, detail: (DeviceEntry) -> Unit) {
-    Page(stringResource(R.string.devices_title), action = {
-        TextButton(onClick = settings) { Text(stringResource(R.string.settings_title)) }
-    }) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = bind) { Text(stringResource(BleStrings.string.bind_title)) }
-                    OutlinedButton(onClick = refresh, enabled = ui.list !is UiState.Loading) { Text(stringResource(R.string.refresh)) }
-                }
-                Feedback(ui.list)
-            }
-            for (group in DeviceGroup.entries) {
-                val entries = ui.devices.filter { it.group == group }
-                item {
-                    Text(
-                        stringResource(
-                            when (group) {
-                                DeviceGroup.OWNED -> R.string.group_owned
-                                DeviceGroup.SHARED -> R.string.group_shared
-                                DeviceGroup.TAG -> R.string.group_tags
-                            }
-                        ),
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    if (entries.isEmpty() && ui.list is UiState.Data) Text(stringResource(R.string.empty_group))
-                }
-                items(entries, key = { it.key }) { entry ->
-                    val location = ui.details[entry.key]?.latestLocation ?: entry.device.locateResult
-                    Panel {
-                        Text(entry.device.displayName, style = MaterialTheme.typography.titleMedium)
-                        if (entry.device.model.isNotBlank()) Text(entry.device.model)
-                        Batteries(entry, location, bars = false)
+fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Unit, bind: () -> Unit, detail: (DeviceEntry) -> Unit) {
+    val refreshing = ui.list is UiState.Loading
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val colors = MaterialTheme.colorScheme
+    val locale = LocalConfiguration.current.locales[0]
+    val preferences = LocalUiPreferences.current
+    var confirm by remember { mutableStateOf<DeviceEntry?>(null) }
+    fun ring(entry: DeviceEntry) {
+        model.ring(entry, stop = false, near = false)
+        detail(entry)
+    }
+    val onRing: (DeviceEntry) -> Unit = { if (preferences.confirmRing) confirm = it else ring(it) }
+    val featured = ui.devices.firstOrNull { entry ->
+        val data = ui.details[entry.key]?.latestLocation ?: entry.device.locateResult
+        !data.stale && entry.device.peripheralType == "1" && (data.components.any { it.battery != null } || data.positions.isNotEmpty())
+    }?.key
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            Column {
+                MediumFlexibleTopAppBar(
+                    title = {
                         Text(
-                            stringResource(
-                                when {
-                                    location.stale -> R.string.location_stale
-                                    location.positions.isNotEmpty() -> R.string.location_available
-                                    else -> R.string.location_empty
-                                }
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        TextButton(onClick = { detail(entry) }) { Text(stringResource(R.string.details)) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Batteries(entry: DeviceEntry, result: LocationResult, bars: Boolean) {
-    val parts = if (entry.device.peripheralType == "1") listOf("0", "1", "2") else result.components.map { it.id }
-    for (id in parts) {
-        val part = result.components.firstOrNull { it.id == id }
-        val label = stringResource(
-            when (id) {
-                "0" -> R.string.battery_case
-                "1" -> R.string.battery_left
-                "2" -> R.string.battery_right
-                else -> R.string.battery_part
-            }
-        )
-        BatteryLine(label, part?.battery, bars)
-    }
-    result.battery?.let { BatteryLine(stringResource(R.string.battery_device), Battery(it, false), bars) }
-}
-
-@Composable
-private fun BatteryLine(label: String, battery: Battery?, bars: Boolean) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, modifier = Modifier.weight(1f))
-        Text(
-            when {
-                battery == null -> stringResource(R.string.unknown)
-                battery.charging -> stringResource(R.string.battery_charging, battery.percentage)
-                else -> stringResource(R.string.battery_percent, battery.percentage)
-            }
-        )
-    }
-    if (battery != null && bars) LinearProgressIndicator(progress = { battery.percentage / 100f }, modifier = Modifier.fillMaxWidth())
-}
-
-@Composable
-fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesViewModel, back: () -> Unit) {
-    val state = detail ?: DetailUi()
-    var unpair by remember(entry?.key) { mutableStateOf<String?>(null) }
-    val permission = rememberRuntimePermissions(remember { GattClient.permissions() })
-    LaunchedEffect(entry?.key) { if (entry != null) model.loadDetail(entry) }
-
-    Page(entry?.device?.displayName ?: stringResource(R.string.details), back) { padding ->
-        Content(padding) {
-            if (entry == null) {
-                Text(stringResource(R.string.error_missing))
-                return@Content
-            }
-            val result = state.latestLocation ?: entry.device.locateResult
-            Panel {
-                if (entry.device.model.isNotBlank()) Text(stringResource(R.string.device_model, entry.device.model))
-                if (entry.device.firmware.isNotBlank()) Text(stringResource(R.string.device_firmware, entry.device.firmware))
-                if (entry.device.sn.isNotBlank()) SelectionContainer { Text(stringResource(R.string.device_serial, entry.device.sn)) }
-                Batteries(entry, result, bars = true)
-            }
-            Panel {
-                Text(stringResource(R.string.location_title), style = MaterialTheme.typography.titleLarge)
-                if (result.stale) Text(stringResource(R.string.location_stale), color = MaterialTheme.colorScheme.tertiary)
-                if (result.positions.isEmpty()) Text(stringResource(R.string.location_empty))
-                result.positions.forEach { position -> PositionLine(position) }
-                Feedback(state.location)
-                OutlinedButton(onClick = { model.locate(entry) }, enabled = state.location !is UiState.Loading) {
-                    Text(stringResource(R.string.location_refresh))
-                }
-            }
-            if (entry.device.canBell || state.keyNames.isNotEmpty()) {
-                Panel {
-                    Text(stringResource(R.string.ring_title), style = MaterialTheme.typography.titleLarge)
-                    val busy = state.actions is UiState.Loading
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (entry.device.canBell) {
-                            Button(onClick = { model.ring(entry, stop = false, near = false) }, enabled = !busy && state.cooldown == 0) {
-                                Text(if (state.cooldown > 0) stringResource(R.string.ring_cooldown, state.cooldown) else stringResource(R.string.ring_cloud))
-                            }
-                        }
-                        if (entry.canStopBell) {
-                            OutlinedButton(onClick = { model.ring(entry, stop = true, near = false) }, enabled = !busy) { Text(stringResource(R.string.ring_cloud_stop)) }
-                        }
-                        if (state.keyNames.isNotEmpty()) {
-                            Button(onClick = { permission.request { model.ring(entry, stop = false, near = true) } }, enabled = !busy) {
-                                Text(stringResource(R.string.ring_near))
-                            }
-                            OutlinedButton(onClick = { permission.request { model.ring(entry, stop = true, near = true) } }, enabled = !busy) {
-                                Text(stringResource(R.string.ring_near_stop))
-                            }
-                        }
-                    }
-                }
-            }
-            if (state.keyNames.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    state.keyNames.forEach { (fid, name) ->
-                        OutlinedButton(onClick = { unpair = fid }, enabled = state.actions !is UiState.Loading) {
-                            Text(stringResource(R.string.unpair_device, name.ifBlank { fid }))
-                        }
-                    }
-                }
-            }
-            Feedback(state.actions)
-            if (permission.denied) Text(stringResource(R.string.permission_ble), color = MaterialTheme.colorScheme.error)
-            unpair?.let { fid ->
-                var nearby by remember(fid) { mutableStateOf(false) }
-                AlertDialog(
-                    onDismissRequest = { unpair = null },
-                    title = { Text(stringResource(R.string.unpair_title)) },
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(nearby, onCheckedChange = { nearby = it })
-                            Text(stringResource(R.string.unpair_nearby))
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            unpair = null
-                            if (nearby) {
-                                permission.request { model.unpair(entry, fid, nearby = true) }
+                            stringResource(R.string.app_name),
+                            style = if (scroll.state.collapsedFraction > 0.8f) {
+                                MaterialTheme.typography.titleLargeEmphasized
                             } else {
-                                model.unpair(entry, fid, nearby = false)
+                                MaterialTheme.typography.headlineMediumEmphasized
                             }
-                        }) { Text(stringResource(R.string.unpair_confirm)) }
+                        )
                     },
-                    dismissButton = { TextButton(onClick = { unpair = null }) { Text(stringResource(R.string.cancel)) } }
+                    subtitle = {
+                        Text(
+                            ui.lastSync?.let { stringResource(R.string.devices_synced, DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(it))) }
+                                ?: stringResource(R.string.devices_sync_wait),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    actions = { TextButton(onClick = settings) { Text(stringResource(R.string.settings_title)) } },
+                    scrollBehavior = scroll,
+                    colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = colors.surface.copy(alpha = 0.90f))
+                )
+                if (scroll.state.overlappedFraction > 0.01f) HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.5f))
+            }
+        },
+        floatingActionButton = {
+            if (ui.devices.isNotEmpty() || ui.list !is UiState.Data) {
+                val bindLabel = stringResource(BleStrings.string.bind_title)
+                ExtendedFloatingActionButton(
+                    onClick = bind,
+                    modifier = Modifier.semantics { contentDescription = bindLabel },
+                    icon = { FinderIcon(R.drawable.finder_plus) },
+                    text = { Text(bindLabel) }
                 )
             }
         }
-    }
-}
-
-@Suppress("DEPRECATION")
-@Composable
-private fun PositionLine(position: Position) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var mapFailed by remember(position) { mutableStateOf(false) }
-    var copied by remember(position) { mutableStateOf(false) }
-    val wgs = position.wgs84.display()
-    SelectionContainer { Text(stringResource(R.string.location_wgs, wgs), style = MaterialTheme.typography.titleMedium) }
-    Text(
-        stringResource(
-            R.string.location_source,
-            when (position.system) {
-                CoordinateSystem.WGS84 -> "WGS-84"
-                CoordinateSystem.GCJ02 -> "GCJ-02"
-                CoordinateSystem.BD09 -> "BD-09"
+    ) { padding ->
+        PullToRefreshBox(
+            refreshing,
+            model::refreshDevices,
+            Modifier.fillMaxSize().padding(padding),
+            indicator = {
+                if (refreshing) {
+                    Box(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
+                        FinderLoading(stringResource(R.string.loading), 40.dp, contained = true)
+                    }
+                }
             }
-        )
-    )
-    position.accuracy?.let { Text(stringResource(R.string.location_accuracy, it)) }
-    position.time?.let { Text(stringResource(R.string.location_time, DateFormat.getDateTimeInstance().format(Date(it)))) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = {
-            val geo = ("geo:" + position.gcj02.display()).toUri()
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, geo))
-                mapFailed = false
-            } catch (_: ActivityNotFoundException) {
-                mapFailed = true
+        ) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                item {
+                    FinderFeedback(ui.list, showLoading = false)
+                    if (ui.devices.isNotEmpty() || ui.list is UiState.Error) {
+                        TextButton(onClick = model::refreshDevices, enabled = !refreshing) { Text(stringResource(R.string.refresh)) }
+                    }
+                }
+                if (ui.devices.isEmpty() && ui.list is UiState.Data) {
+                    item { EmptyDevices(bind, model::refreshDevices) }
+                } else {
+                    for (group in DeviceGroup.entries) {
+                        val entries = ui.devices.filter { it.group == group }
+                        if (entries.isEmpty()) continue
+                        item {
+                            Text(
+                                stringResource(
+                                    when (group) {
+                                        DeviceGroup.OWNED -> R.string.group_owned
+                                        DeviceGroup.SHARED -> R.string.group_shared
+                                        DeviceGroup.TAG -> R.string.group_tags
+                                    }
+                                ),
+                                style = MaterialTheme.typography.titleSmallEmphasized,
+                                color = colors.primary
+                            )
+                        }
+                        items(entries, key = { it.key }) { entry ->
+                            val state = ui.details[entry.key] ?: DetailUi()
+                            val result = state.latestLocation ?: entry.device.locateResult
+                            DeviceCard(entry, result, entry.key == featured, state, { detail(entry) }, { onRing(entry) })
+                        }
+                    }
+                }
             }
-        }) { Text(stringResource(R.string.location_map)) }
-        TextButton(onClick = {
-            val original = position.original
-            clipboard.setText(AnnotatedString(original.latitude.toString() + "," + original.longitude))
-            copied = true
-        }) {
-            Text(stringResource(if (copied) R.string.location_copied else R.string.location_copy))
         }
     }
-    if (mapFailed) Text(stringResource(R.string.error_map), color = MaterialTheme.colorScheme.error)
+    confirm?.let { entry ->
+        RingConfirmation({ confirm = null }) {
+            confirm = null
+            ring(entry)
+        }
+    }
 }
 
-private fun Point.display() = String.format(Locale.ROOT, "%.6f,%.6f", latitude, longitude)
+@Composable
+private fun EmptyDevices(bind: () -> Unit, refresh: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(Modifier.size(88.dp).background(colors.surfaceContainerHigh, AcousticArch), contentAlignment = Alignment.Center) {
+            FinderIcon(R.drawable.finder_earbuds, modifier = Modifier.size(38.dp), tint = colors.primary)
+        }
+        Text(stringResource(R.string.devices_empty_title), style = MaterialTheme.typography.titleMediumEmphasized)
+        Text(stringResource(R.string.devices_empty_hint), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+        FinderButton(stringResource(BleStrings.string.bind_title), bind, icon = R.drawable.finder_plus)
+        TextButton(onClick = refresh) { Text(stringResource(R.string.refresh)) }
+    }
+}
 
 @Composable
-private fun Feedback(state: UiState<*>, done: Int? = null) {
-    val error = (state as? UiState.Error)?.error
-    StatusFeedback(
-        state is UiState.Loading,
-        error?.let { errorText(it.code, it.problem.name, it.detail) },
-        done.takeIf { state is UiState.Data }
-    )
+private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boolean, state: DetailUi, open: () -> Unit, ring: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val locale = LocalConfiguration.current.locales[0]
+    val dark = LocalFinderColors.current.dark
+    val glow = if (hero) {
+        Modifier.acousticGlow(
+            180.dp,
+            colors.primary.copy(alpha = if (dark) 0.18f else 0.09f),
+            colors.tertiary.copy(alpha = if (dark) 0.10f else 0.05f),
+            Offset(0.94f, 0.07f)
+        )
+    } else {
+        Modifier
+    }
+    val status = when {
+        location.stale -> R.string.location_stale
+        location.positions.isNotEmpty() -> R.string.location_available
+        else -> R.string.location_empty
+    }
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = if (hero) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = if (hero) colors.surfaceContainerHigh else colors.surfaceContainerLow),
+        border = if (hero) BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.4f)) else null
+    ) {
+        Column(Modifier.fillMaxWidth().then(glow).clickable(onClick = open).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(40.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+                    FinderIcon(R.drawable.finder_earbuds, tint = colors.onPrimaryContainer)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(entry.device.displayName, style = MaterialTheme.typography.titleLargeEmphasized)
+                    if (entry.device.model.isNotBlank() && entry.device.model != entry.device.displayName) Text(entry.device.model, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+            }
+            StatusPill(
+                stringResource(status),
+                if (hero) colors.tertiaryContainer else colors.surfaceContainerHighest,
+                if (hero) colors.onTertiaryContainer else colors.onSurfaceVariant
+            )
+            location.positions.firstOrNull()?.time?.let {
+                Text(
+                    stringResource(R.string.location_time, DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, locale).format(Date(it))),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            BatteryTriad(entry, location)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FinderButton(stringResource(R.string.devices_controls), open, icon = R.drawable.finder_pin, height = 48.dp)
+                if (entry.device.canBell) {
+                    var expanded by remember { mutableStateOf(false) }
+                    Box {
+                        val remote = stringResource(R.string.ring_cloud)
+                        SplitButtonLayout(
+                            leadingButton = {
+                                SplitButtonDefaults.TonalLeadingButton(
+                                    onClick = ring,
+                                    enabled = state.cooldown == 0 && state.actions !is UiState.Loading,
+                                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = remote }
+                                ) {
+                                    Text(stringResource(R.string.ring_quick))
+                                }
+                            },
+                            trailingButton = {
+                                SplitButtonDefaults.TonalTrailingButton(
+                                    checked = expanded,
+                                    onCheckedChange = { expanded = it },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    FinderIcon(R.drawable.finder_more, stringResource(R.string.ring_transport))
+                                }
+                            }
+                        )
+                        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                            DropdownMenuItem(
+                                { Text(stringResource(R.string.ring_cloud)) },
+                                {
+                                    expanded = false
+                                    ring()
+                                },
+                                enabled = state.cooldown == 0 && state.actions !is UiState.Loading
+                            )
+                            DropdownMenuItem({ Text(stringResource(R.string.devices_controls)) }, {
+                                expanded = false
+                                open()
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BatteryTriad(entry: DeviceEntry, result: LocationResult) {
+    val parts = if (entry.device.peripheralType == "1") listOf("1", "2", "0") else result.components.map { it.id }
+    val values = parts.map { id ->
+        val label = when (id) {
+            "0" -> R.string.battery_case
+            "1" -> R.string.battery_left
+            "2" -> R.string.battery_right
+            else -> R.string.battery_part
+        }
+        label to result.components.firstOrNull { it.id == id }?.battery
+    }
+    BatterySlots(values)
+    result.battery?.let { BatterySlot(R.string.battery_device, Battery(it, false), Modifier.fillMaxWidth()) }
+}
+
+@Composable
+internal fun PendingBatteryTriad() {
+    BatterySlots(listOf(R.string.battery_left, R.string.battery_right, R.string.battery_case).map { it to null })
+}
+
+@Composable
+private fun BatterySlots(values: List<Pair<Int, Battery?>>) {
+    if (values.isNotEmpty()) {
+        if (LocalDensity.current.fontScale >= 1.5f || values.size > 3) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                values.forEach { (label, battery) -> BatterySlot(label, battery, Modifier.fillMaxWidth()) }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                values.forEach { (label, battery) -> BatterySlot(label, battery, Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatterySlot(label: Int, battery: Battery?, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val palette = LocalFinderColors.current
+    val reduced = LocalReducedMotion.current
+    val motion = MaterialTheme.motionScheme
+    val level = battery?.percentage
+    val meter = when {
+        level == null -> colors.outline
+        level < 20 -> colors.error
+        level < 40 -> palette.warning
+        else -> colors.tertiary
+    }
+    val fill by animateFloatAsState((level ?: 0) / 100f, if (reduced) snap() else motion.defaultSpatialSpec(), label = "battery level")
+    Column(
+        modifier.background(
+            when {
+                level == null -> colors.surfaceContainerLow
+                palette.dark -> colors.surfaceContainer
+                else -> colors.surfaceContainerLowest
+            },
+            MaterialTheme.shapes.medium
+        ).heightIn(min = 84.dp).padding(12.dp).semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(stringResource(label), Modifier.weight(1f), style = MaterialTheme.typography.labelMediumEmphasized, color = colors.onSurfaceVariant)
+            if (battery?.charging == true) {
+                FinderIcon(R.drawable.finder_charge, stringResource(R.string.battery_loading), Modifier.size(14.dp), meter)
+            } else if (level != null && level < 20) {
+                FinderIcon(R.drawable.finder_error, stringResource(R.string.battery_low), Modifier.size(14.dp), meter)
+            }
+        }
+        AnimatedContent(level, transitionSpec = {
+            if (reduced) {
+                fadeIn(snap()) togetherWith fadeOut(snap())
+            } else {
+                (slideInVertically(motion.fastSpatialSpec()) { it / 3 } + fadeIn(motion.fastEffectsSpec())) togetherWith
+                    (slideOutVertically(motion.fastSpatialSpec()) { -it / 3 } + fadeOut(motion.fastEffectsSpec()))
+            }
+        }, label = "battery digits") {
+            Text(
+                if (it == null) stringResource(R.string.battery_unavailable) else stringResource(R.string.battery_percent, it),
+                style = MaterialTheme.typography.headlineSmallEmphasized,
+                color = if (it == null) colors.onSurfaceVariant else colors.onSurface
+            )
+        }
+        LinearProgressIndicator(
+            progress = { fill.coerceIn(0f, 1f) },
+            Modifier.fillMaxWidth().height(4.dp),
+            color = meter,
+            trackColor = colors.surfaceContainerHighest,
+            gapSize = 0.dp,
+            drawStopIndicator = {}
+        )
+    }
 }

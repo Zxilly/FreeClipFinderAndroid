@@ -3,6 +3,7 @@ package dev.zxilly.freeclipfinder.ui.components
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -15,24 +16,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -45,14 +49,23 @@ fun Page(
     title: String,
     back: (() -> Unit)? = null,
     action: @Composable RowScope.() -> Unit = {},
+    background: Modifier = Modifier,
+    barColor: Color = MaterialTheme.colorScheme.surface,
+    navigation: @Composable () -> Unit = {
+        if (back != null) IconButton(onClick = back) { FinderIcon(R.drawable.finder_back, stringResource(R.string.back)) }
+    },
     content: @Composable (PaddingValues) -> Unit
 ) {
     Scaffold(
+        modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).then(background),
+        containerColor = if (barColor == Color.Transparent) Color.Transparent else MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         topBar = {
             TopAppBar(
-                title = { Text(title, fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { if (back != null) TextButton(onClick = back) { Text(stringResource(R.string.back)) } },
-                actions = action
+                title = { Text(title, style = MaterialTheme.typography.titleLargeEmphasized) },
+                navigationIcon = navigation,
+                actions = action,
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = barColor)
             )
         },
         content = content
@@ -70,9 +83,14 @@ fun Content(insets: PaddingValues, children: @Composable ColumnScope.() -> Unit)
 }
 
 @Composable
-fun Panel(children: @Composable ColumnScope.() -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = children)
+fun Panel(
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    shape: Shape = MaterialTheme.shapes.large,
+    children: @Composable ColumnScope.() -> Unit
+) {
+    Card(modifier.fillMaxWidth(), shape = shape, colors = CardDefaults.cardColors(containerColor = color)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = children)
     }
 }
 
@@ -80,7 +98,7 @@ fun Panel(children: @Composable ColumnScope.() -> Unit) {
 fun StatusFeedback(loading: Boolean, error: String?, done: Int?) {
     when {
         loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-        error != null -> Text(error, color = MaterialTheme.colorScheme.error)
+        error != null -> ErrorBanner(error)
         done != null -> Text(stringResource(done), color = MaterialTheme.colorScheme.primary)
     }
 }
@@ -131,6 +149,7 @@ fun SecretField(value: String, onChange: (String) -> Unit, label: Int, enabled: 
         modifier = Modifier.fillMaxWidth(),
         enabled = enabled,
         singleLine = true,
+        shape = MaterialTheme.shapes.medium,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
     )

@@ -3,6 +3,7 @@ plugins {
     id("zxilly.android.compose")
     id("zxilly.kotlin.serialization")
     id("zxilly.hilt")
+    id("zxilly.test")
 }
 
 val mockPort = providers.gradleProperty("finderMockPort").map(String::toInt).getOrElse(0)
@@ -27,6 +28,7 @@ android {
         }
     }
     buildFeatures.buildConfig = true
+    bundle.language.enableSplit = false
 }
 
 dependencies {
@@ -35,6 +37,7 @@ dependencies {
     implementation(project(":core:model"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.graphics.shapes)
     implementation(libs.androidx.lifecycle.viewmodel)
     implementation(libs.kotlinx.serialization.json)
     debugImplementation(libs.androidx.compose.ui.tooling)

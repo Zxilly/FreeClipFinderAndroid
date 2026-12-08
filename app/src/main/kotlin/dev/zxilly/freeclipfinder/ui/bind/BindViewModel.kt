@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.zxilly.freeclipfinder.ble.BindingController
+import dev.zxilly.freeclipfinder.ble.BindingState
 import dev.zxilly.freeclipfinder.ble.Earbud
 import dev.zxilly.freeclipfinder.ble.GattClient
 import dev.zxilly.freeclipfinder.data.FinderSession
@@ -12,8 +13,11 @@ import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -26,7 +30,15 @@ class BindViewModel @Inject constructor(
 ) : ViewModel() {
     private val mutableUi = MutableStateFlow(BindUi())
     val ui = mutableUi.asStateFlow()
-    val bindingState = binding.state
+    private val dismissed = MutableStateFlow<BindingState?>(null)
+    val bindingState = combine(binding.state, dismissed) { state, ignored ->
+        if (state === ignored) BindingState.Idle else state
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, binding.state.value)
+
+    fun dismissResult() {
+        val state = binding.state.value
+        if (state is BindingState.Complete || state is BindingState.Failed) dismissed.value = state
+    }
     private var scanJob: Job? = null
 
     fun scan() {
