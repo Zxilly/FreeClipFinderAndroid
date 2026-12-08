@@ -7,11 +7,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import dagger.hilt.android.AndroidEntryPoint
 import dev.zxilly.freeclipfinder.data.FinderSession
-import dev.zxilly.freeclipfinder.designsystem.FreeClipFinderTheme
-import dev.zxilly.freeclipfinder.feature.bind.BindViewModel
-import dev.zxilly.freeclipfinder.feature.devices.DevicesViewModel
-import dev.zxilly.freeclipfinder.feature.login.LoginViewModel
-import dev.zxilly.freeclipfinder.feature.settings.SettingsViewModel
+import dev.zxilly.freeclipfinder.ui.bind.BindViewModel
+import dev.zxilly.freeclipfinder.ui.devices.DevicesViewModel
+import dev.zxilly.freeclipfinder.ui.login.LoginViewModel
+import dev.zxilly.freeclipfinder.ui.settings.SettingsViewModel
+import dev.zxilly.freeclipfinder.ui.theme.FreeClipFinderTheme
 import javax.inject.Inject
 
 @AndroidEntryPoint

@@ -13,15 +13,15 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.ui.NavDisplay
 import dev.zxilly.freeclipfinder.data.FinderSession
-import dev.zxilly.freeclipfinder.feature.bind.BindScreen
-import dev.zxilly.freeclipfinder.feature.bind.BindViewModel
-import dev.zxilly.freeclipfinder.feature.devices.DeviceDetailScreen
-import dev.zxilly.freeclipfinder.feature.devices.DeviceListScreen
-import dev.zxilly.freeclipfinder.feature.devices.DevicesViewModel
-import dev.zxilly.freeclipfinder.feature.login.LoginScreen
-import dev.zxilly.freeclipfinder.feature.login.LoginViewModel
-import dev.zxilly.freeclipfinder.feature.settings.SettingsScreen
-import dev.zxilly.freeclipfinder.feature.settings.SettingsViewModel
+import dev.zxilly.freeclipfinder.ui.bind.BindScreen
+import dev.zxilly.freeclipfinder.ui.bind.BindViewModel
+import dev.zxilly.freeclipfinder.ui.devices.DeviceDetailScreen
+import dev.zxilly.freeclipfinder.ui.devices.DeviceListScreen
+import dev.zxilly.freeclipfinder.ui.devices.DevicesViewModel
+import dev.zxilly.freeclipfinder.ui.login.LoginScreen
+import dev.zxilly.freeclipfinder.ui.login.LoginViewModel
+import dev.zxilly.freeclipfinder.ui.settings.SettingsScreen
+import dev.zxilly.freeclipfinder.ui.settings.SettingsViewModel
 
 @Composable
 fun MainNavigation(

@@ -39,10 +39,5 @@ include(
     ":core:protocol",
     ":core:network",
     ":core:ble",
-    ":core:data",
-    ":core:designsystem",
-    ":feature:login",
-    ":feature:devices",
-    ":feature:bind",
-    ":feature:settings"
+    ":core:data"
 )

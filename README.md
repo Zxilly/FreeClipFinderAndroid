@@ -48,13 +48,14 @@ core/
   network/           Ktor CIO、Cookie 与重定向处理
   ble/               扫描、GATT、配对控制与服务
   data/              仓库、共享会话、Room、DataStore 与加密存储
-  designsystem/      Compose 主题、组件与共用文案
-feature/
-  login/             登录与账号选择
-  devices/           设备列表、详情、定位与响铃
-  bind/              扫描与绑定
-  settings/          设置与会话管理
 app/                 应用入口、Navigation 3、Hilt 装配
+  src/main/.../ui/   Compose 界面
+    login/           登录与账号选择
+    devices/         设备列表、详情、定位与响铃
+    bind/            扫描与绑定
+    settings/        设置与会话管理
+    components/      共用组件
+    theme/           主题、颜色与字体
 ```
 
 ## 许可
