@@ -185,4 +185,20 @@
     <string name="ring_quick">响铃</string>
     <string name="location_map_short">地图</string>
     <string name="location_copy_short">复制</string>
+    <string name="settings_key_transfer">配对密钥迁移</string>
+    <string name="settings_key_transfer_desc">通过二维码在设备间迁移本地配对密钥，用于支持远程离线定位与近场响铃。</string>
+    <string name="settings_key_export">导出密钥二维码</string>
+    <string name="settings_key_import">扫码导入密钥</string>
+    <string name="settings_key_import_done">已导入 %1$d 台设备（%2$d 条密钥）</string>
+    <string name="key_export_title">配对密钥二维码</string>
+    <string name="key_export_summary">包含 %1$d 台设备（%2$d 条密钥），请用另一台设备扫码导入。</string>
+    <string name="key_export_warning">此二维码包含配对私钥，仅用于离线迁移到你自己的设备，请勿截图或分享给他人。</string>
+    <string name="key_export_close">关闭</string>
+    <string name="key_scan_title">扫描密钥二维码</string>
+    <string name="key_scan_hint">请对准另一台设备展示的配对密钥二维码</string>
+    <string name="key_scan_invalid_qr">未识别为有效的配对密钥二维码，请对准正确的二维码</string>
+    <string name="key_scan_camera_error">相机启动失败：%1$s</string>
+    <string name="key_scan_camera_permission_denied">需要相机权限才能扫描二维码，请在系统设置中开启相机权限。</string>
+    <string name="error_pairing_key_empty">当前设备没有可导出的本地配对密钥</string>
+    <string name="error_qr_key_format">配对密钥二维码格式无效或校验失败</string>
 </resources>

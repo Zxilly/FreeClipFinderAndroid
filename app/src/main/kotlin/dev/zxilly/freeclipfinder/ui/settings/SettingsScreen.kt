@@ -58,6 +58,7 @@ import dev.zxilly.freeclipfinder.BuildConfig
 import dev.zxilly.freeclipfinder.R
 import dev.zxilly.freeclipfinder.ble.GattClient
 import dev.zxilly.freeclipfinder.model.UiState
+import dev.zxilly.freeclipfinder.ui.components.ErrorBanner
 import dev.zxilly.freeclipfinder.ui.components.FinderButton
 import dev.zxilly.freeclipfinder.ui.components.FinderChoices
 import dev.zxilly.freeclipfinder.ui.components.FinderFeedback
@@ -65,22 +66,27 @@ import dev.zxilly.freeclipfinder.ui.components.FinderIcon
 import dev.zxilly.freeclipfinder.ui.components.Panel
 import dev.zxilly.freeclipfinder.ui.components.SecretField
 import dev.zxilly.freeclipfinder.ui.components.StatusPill
+import dev.zxilly.freeclipfinder.ui.components.errorText
+import dev.zxilly.freeclipfinder.ui.components.rememberRuntimePermissions
 import dev.zxilly.freeclipfinder.ui.theme.LocalUiPreferences
 import dev.zxilly.freeclipfinder.ui.theme.MapApp
 import dev.zxilly.freeclipfinder.ui.theme.ThemeMode
 import dev.zxilly.freeclipfinder.ui.theme.UiLanguage
 
 @Composable
-fun SettingsScreen(model: SettingsViewModel, back: () -> Unit, browser: () -> Unit) {
+fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
     val ui by model.ui.collectAsStateWithLifecycle()
     val state by model.preferences.collectAsStateWithLifecycle()
+    val keyExport by model.keyExport.collectAsStateWithLifecycle()
+    val keyTransfer by model.keyTransfer.collectAsStateWithLifecycle()
     val preferences = LocalUiPreferences.current
-    var cookie by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var refresh by remember(ui.refresh) { mutableStateOf(ui.refresh.toString()) }
     var refreshSheet by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
-    val busy = state is UiState.Loading || ui.login is UiState.Loading
+    var scanningQr by remember { mutableStateOf(false) }
+    val cameraPermission = rememberRuntimePermissions(arrayOf(Manifest.permission.CAMERA))
+    val busy = state is UiState.Loading || ui.login is UiState.Loading || keyTransfer is UiState.Loading
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val scheme = MaterialTheme.colorScheme
     Scaffold(
@@ -164,6 +170,45 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit, browser: () -> Un
                 FinderFeedback(state, R.string.settings_saved)
             }
             Panel {
+                SectionHeading(R.string.settings_key_transfer)
+                Text(
+                    stringResource(R.string.settings_key_transfer_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FinderButton(
+                        stringResource(R.string.settings_key_export),
+                        onClick = model::exportPairingKeys,
+                        enabled = !busy,
+                        tonal = true,
+                        height = 44.dp
+                    )
+                    FinderButton(
+                        stringResource(R.string.settings_key_import),
+                        onClick = { cameraPermission.request { scanningQr = true } },
+                        enabled = !busy,
+                        height = 44.dp
+                    )
+                }
+                if (cameraPermission.denied) {
+                    ErrorBanner(stringResource(R.string.key_scan_camera_permission_denied))
+                }
+                when (val transfer = keyTransfer) {
+                    is UiState.Loading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+
+                    is UiState.Error -> ErrorBanner(errorText(transfer.error.code, transfer.error.problem.name, transfer.error.detail))
+
+                    is UiState.Data -> Text(
+                        stringResource(R.string.settings_key_import_done, transfer.value.deviceCount, transfer.value.keyCount),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.primary
+                    )
+
+                    UiState.Idle -> {}
+                }
+            }
+            Panel {
                 SectionHeading(R.string.settings_permissions)
                 PermissionStatus(R.string.settings_nearby_permission, GattClient.permissions().toList())
                 if (Build.VERSION.SDK_INT >= 33) PermissionStatus(R.string.settings_notify_permission, listOf(Manifest.permission.POST_NOTIFICATIONS))
@@ -184,14 +229,6 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit, browser: () -> Un
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
-                FinderButton(stringResource(R.string.session_login_again), browser, enabled = !busy, tonal = true, icon = R.drawable.finder_globe)
-                SecretField(cookie, { cookie = it }, R.string.cookie_label, !busy)
-                OutlinedButton(onClick = {
-                    model.paste(cookie)
-                    cookie = ""
-                }, enabled = !busy && cookie.isNotBlank()) {
-                    Text(stringResource(R.string.login_use_cookie))
-                }
                 FinderFeedback(ui.login, R.string.settings_saved)
                 HorizontalDivider()
                 Text(stringResource(R.string.settings_advanced), style = MaterialTheme.typography.titleMedium)
@@ -260,6 +297,18 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit, browser: () -> Un
                 }) { Text(stringResource(R.string.settings_logout), color = scheme.error) }
             },
             dismissButton = { TextButton(onClick = { logout = false }) { Text(stringResource(R.string.cancel)) } }
+        )
+    }
+    keyExport?.let { export ->
+        PairingKeyExportDialog(export = export, onDismiss = model::dismissKeyExport)
+    }
+    if (scanningQr) {
+        PairingKeyScannerDialog(
+            onScanned = { payload ->
+                scanningQr = false
+                model.importPairingKeys(payload)
+            },
+            onDismiss = { scanningQr = false }
         )
     }
 }

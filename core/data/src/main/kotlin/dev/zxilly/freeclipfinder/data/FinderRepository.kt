@@ -22,6 +22,7 @@ import dev.zxilly.freeclipfinder.protocol.NetworkIdentity
 import dev.zxilly.freeclipfinder.protocol.OfflineLocationResolver
 import dev.zxilly.freeclipfinder.protocol.PairingGateway
 import dev.zxilly.freeclipfinder.protocol.PairingHandshake
+import dev.zxilly.freeclipfinder.protocol.PairingKeyTransfer
 import dev.zxilly.freeclipfinder.protocol.PairingLink
 import dev.zxilly.freeclipfinder.protocol.PairingRecord
 import dev.zxilly.freeclipfinder.protocol.PairingStage
@@ -235,6 +236,27 @@ class FinderRepository @Inject constructor(
         }
     }
 
+    suspend fun exportPairingKeys(): PairingKeyExport = session.withLock {
+        withContext(Dispatchers.IO) {
+            val ownerId = secrets.sessionUser()?.takeIf(String::isNotBlank)
+            val localKeys = if (ownerId != null) keys.forOwner(ownerId) else keys.all()
+            if (localKeys.isEmpty()) throw ProtocolException("PAIRING_KEY_EMPTY", Problem.MISSING)
+            val payload = PairingKeyTransfer.encode(localKeys)
+            val deviceCount = localKeys.map { it.sn.ifBlank { it.fid } }.distinct().size
+            PairingKeyExport(payload = payload, keyCount = localKeys.size, deviceCount = deviceCount)
+        }
+    }
+
+    suspend fun importPairingKeys(payload: String): PairingKeyImport = session.withLock {
+        withContext(Dispatchers.IO) {
+            val ownerId = secrets.sessionUser()?.takeIf(String::isNotBlank)
+            val decoded = PairingKeyTransfer.decode(payload, ownerId)
+            keys.put(decoded)
+            val deviceCount = decoded.map { it.sn.ifBlank { it.fid } }.distinct().size
+            PairingKeyImport(keyCount = decoded.size, deviceCount = deviceCount)
+        }
+    }
+
     suspend fun unpair(key: PairingKey) = session.withLock {
         withContext(Dispatchers.IO) {
             val ownerId = pairingOwner()
@@ -332,6 +354,10 @@ class FinderRepository @Inject constructor(
 }
 
 class SessionStatus(val valid: Boolean, val approximateRemainingMs: Long, val hasToken: Boolean)
+
+class PairingKeyExport(val payload: String, val keyCount: Int, val deviceCount: Int)
+
+class PairingKeyImport(val keyCount: Int, val deviceCount: Int)
 
 class ServerConfiguration(
     val portal: Url = Url(PortalApi.BASE),

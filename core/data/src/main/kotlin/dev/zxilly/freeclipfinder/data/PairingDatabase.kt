@@ -54,6 +54,9 @@ interface PairingKeyDao {
     @Query("SELECT pairingTime FROM pairing_keys WHERE uid = :uid AND ownerId = :ownerId AND sn != :serial ORDER BY pairingTime, fid LIMIT 1")
     suspend fun previousPairingTime(uid: String, ownerId: String, serial: String): Long?
 
+    @Query("SELECT * FROM pairing_keys WHERE ownerId = :ownerId OR ownerId IS NULL ORDER BY pairingTime, fid")
+    suspend fun forOwner(ownerId: String): List<PairingKeyEntity>
+
     @Query("SELECT * FROM pairing_keys ORDER BY pairingTime, fid")
     suspend fun all(): List<PairingKeyEntity>
 
@@ -82,6 +85,8 @@ abstract class PairingDatabase : RoomDatabase() {
 @Singleton
 class PairingKeys @Inject constructor(private val dao: PairingKeyDao, private val cipher: LocalSecretCipher) {
     suspend fun forDevice(id: String, ownerId: String): List<PairingKey> = dao.byId(id, ownerId).map(::decrypt)
+    suspend fun forOwner(ownerId: String): List<PairingKey> = dao.forOwner(ownerId).map(::decrypt)
+    suspend fun all(): List<PairingKey> = dao.all().map(::decrypt)
     suspend fun previousPairingTime(uid: ByteArray, ownerId: String, serial: String): Long? = dao.previousPairingTime(uid.toHex(), ownerId, serial)
     suspend fun delete(fid: String) = dao.delete(fid)
     suspend fun put(values: List<PairingKey>) = dao.put(

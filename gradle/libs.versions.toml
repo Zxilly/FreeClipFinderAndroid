@@ -24,6 +24,8 @@ robolectric = "4.18.1"
 testRetry = "1.6.6"
 spotless = "8.12.0"
 ktlint = "1.8.0"
+zxing = "3.5.3"
+camerax = "1.4.2"
 
 [libraries]
 ktor-http = { module = "io.ktor:ktor-http", version.ref = "ktor" }
@@ -56,6 +58,11 @@ junit = { module = "junit:junit", version.ref = "junit" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 androidx-navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "nav3Core" }
 androidx-navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "nav3Core" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
 
 [plugins]
 spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }

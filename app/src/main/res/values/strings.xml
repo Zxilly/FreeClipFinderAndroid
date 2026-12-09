@@ -186,4 +186,20 @@
     <string name="ring_quick">Ring</string>
     <string name="location_map_short">Maps</string>
     <string name="location_copy_short">Copy</string>
+    <string name="settings_key_transfer">Pairing key transfer</string>
+    <string name="settings_key_transfer_desc">Transfer local pairing keys between devices via QR code for remote offline location and nearby ringing.</string>
+    <string name="settings_key_export">Export QR code</string>
+    <string name="settings_key_import">Scan QR to import</string>
+    <string name="settings_key_import_done">Imported %1$d device(s) (%2$d key(s))</string>
+    <string name="key_export_title">Pairing key QR code</string>
+    <string name="key_export_summary">Includes %1$d device(s) (%2$d key(s)). Scan this with your other device.</string>
+    <string name="key_export_warning">This QR code contains private pairing keys. Only scan it on your own device and do not share it.</string>
+    <string name="key_export_close">Close</string>
+    <string name="key_scan_title">Scan pairing key QR</string>
+    <string name="key_scan_hint">Point the camera at the pairing key QR code on your other device</string>
+    <string name="key_scan_invalid_qr">Not a valid pairing key QR code. Keep scanning the exported QR.</string>
+    <string name="key_scan_camera_error">Camera error: %1$s</string>
+    <string name="key_scan_camera_permission_denied">Camera permission is required to scan QR codes.</string>
+    <string name="error_pairing_key_empty">No local pairing keys found to export</string>
+    <string name="error_qr_key_format">Invalid or corrupted pairing key QR code</string>
 </resources>

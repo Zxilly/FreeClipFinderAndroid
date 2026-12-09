@@ -116,6 +116,10 @@ fun errorText(code: String, problem: String, detail: String?): String {
 
         "PERMISSION_REQUIRED" -> R.string.error_permission
 
+        "PAIRING_KEY_EMPTY" -> R.string.error_pairing_key_empty
+
+        "QR_KEY_FORMAT" -> R.string.error_qr_key_format
+
         else -> if (code.startsWith("BLE_UNPAIR_")) {
             R.string.error_unpair_nearby
         } else {
