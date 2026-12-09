@@ -10,8 +10,8 @@
     <string name="error_code">%1$s（%2$s）</string>
     <string name="error_login">华为账号登录失败</string>
     <string name="error_login_input">请输入账号和密码</string>
-    <string name="error_session">请重新登录或导入有效的浏览器 Cookie</string>
-    <string name="error_verification">请在华为门户完成验证后，使用 Cookie 登录</string>
+    <string name="error_session">登录状态已失效，请重新登录</string>
+    <string name="error_verification">请输入发送至华为账号的验证码</string>
     <string name="error_throttled">请稍后再试</string>
     <string name="error_account">请检查账号信息或选择待登录的账号</string>
     <string name="error_token">请重新登录或检查设置中的服务令牌（ST）</string>
@@ -35,6 +35,14 @@
     <string name="account_label">手机号或邮箱</string>
     <string name="password_label">密码</string>
     <string name="login_submit">登录</string>
+    <string name="login_code">验证码</string>
+    <string name="login_verify_submit">验证并登录</string>
+    <string name="login_code_sent_to">验证码已发送至 %1$s</string>
+    <string name="login_resend_code">重新发送验证码</string>
+    <string name="login_resend_wait">%1$d 秒后可重发</string>
+    <string name="login_code_resent">验证码已重新发送</string>
+    <string name="login_channel_sms">短信 · %1$s</string>
+    <string name="login_channel_email">邮箱 · %1$s</string>
     <string name="login_site_title">选择账号</string>
     <string name="login_site">站点 %1$s · %2$s</string>
 

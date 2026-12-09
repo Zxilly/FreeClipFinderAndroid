@@ -36,8 +36,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import dev.zxilly.freeclipfinder.R
 import dev.zxilly.freeclipfinder.ui.components.FinderIcon
 import dev.zxilly.freeclipfinder.ui.components.Page
+import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import org.json.JSONTokener
 
 @Composable
 @SuppressLint("SetJavaScriptEnabled")
@@ -77,7 +81,8 @@ internal fun BrowserLoginScreen(onCookie: (String) -> Unit, onLeave: (Int) -> Un
                     }
                     if (candidate == null) delay(400)
                 }
-                candidate
+                val found = candidate
+                if (found == null || browser == null) found else harvestServiceToken(browser!!, found)
             }
             if (!finished && cookie != null) {
                 finished = true
@@ -176,5 +181,41 @@ internal fun BrowserLoginScreen(onCookie: (String) -> Unit, onLeave: (Int) -> Un
                 }
             )
         }
+    }
+}
+
+private suspend fun harvestServiceToken(view: WebView, cookie: String): String {
+    val script = """
+        (function(){
+          function names(store, prefix){
+            var out=[];
+            try { for (var i=0;i<store.length;i++) out.push(prefix+store.key(i)); } catch (e) {}
+            return out;
+          }
+          function read(store, name){ try { return store.getItem(name)||''; } catch (e) { return ''; } }
+          var keys=['serviceToken','service_token'];
+          var value='';
+          for (var i=0;i<keys.length && !value;i++) value = read(localStorage, keys[i]) || read(sessionStorage, keys[i]);
+          return JSON.stringify({keys:names(localStorage,'L:').concat(names(sessionStorage,'S:')), value:value});
+        })()
+    """.trimIndent()
+    val raw = suspendCancellableCoroutine { continuation ->
+        view.post {
+            view.evaluateJavascript(script) { continuation.resume(it.orEmpty()) }
+        }
+    }
+    val payload = runCatching {
+        val decoded = JSONTokener(raw).nextValue()
+        JSONObject(if (decoded is String) decoded else raw)
+    }.getOrNull()
+    val keys = payload?.optJSONArray("keys")?.let { array ->
+        List(array.length()) { array.optString(it) }.filter(String::isNotBlank)
+    }.orEmpty()
+    android.util.Log.i("FinderBrowser", "login storage keys: " + keys.joinToString(","))
+    val serviceToken = payload?.optString("value").orEmpty()
+    return if (serviceToken.length >= 20 && serviceToken.none { it == ';' || it.isISOControl() }) {
+        "$cookie; serviceToken=$serviceToken"
+    } else {
+        cookie
     }
 }

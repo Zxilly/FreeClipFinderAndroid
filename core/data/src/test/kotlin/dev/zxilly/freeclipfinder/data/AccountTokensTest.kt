@@ -106,15 +106,17 @@ class AccountTokensTest {
                 saved += it
                 baseSt = it
             },
-            exchange = { st, uuid, site ->
-                assertEquals(DEVICE.uuid, uuid)
-                assertEquals("1", site)
-                exchanged += st
-                if (rejectOriginal && st == BASE_ST) throw ProtocolException("invalid_grant", Problem.TOKEN)
-                if (rejectOriginal) assertEquals(st, baseSt)
+            exchange = { request ->
+                assertEquals(DEVICE.uuid, request.uuid)
+                assertEquals(DEVICE.deviceId, request.deviceId)
+                assertEquals(DEVICE.deviceType, request.deviceType)
+                assertEquals("1", request.siteId)
+                exchanged += request.baseSt
+                if (rejectOriginal && request.baseSt == BASE_ST) throw ProtocolException("invalid_grant", Problem.TOKEN)
+                if (rejectOriginal) assertEquals(request.baseSt, baseSt)
                 AccountAccessToken("at-" + exchanged.size, expiresIn, null, null, null, null)
             },
-            refresh = { st, device ->
+            refresh = { st, device, _ ->
                 assertEquals(BASE_ST, st)
                 assertEquals(DEVICE, device)
                 refreshes++

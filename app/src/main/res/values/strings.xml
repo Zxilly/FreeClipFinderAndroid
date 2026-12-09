@@ -10,8 +10,8 @@
     <string name="error_code">%1$s (%2$s)</string>
     <string name="error_login">Huawei login failed</string>
     <string name="error_login_input">Enter an account and password</string>
-    <string name="error_session">Sign in again or import a valid browser Cookie</string>
-    <string name="error_verification">Finish verification in the Huawei portal and use Cookie sign-in</string>
+    <string name="error_session">Session expired, please sign in again</string>
+    <string name="error_verification">Enter the verification code sent to your Huawei account</string>
     <string name="error_throttled">Wait before trying again</string>
     <string name="error_account">Check your account or select a login account</string>
     <string name="error_token">Sign in again or check the service token (ST) in Settings</string>
@@ -35,6 +35,14 @@
     <string name="account_label">Phone number or email</string>
     <string name="password_label">Password</string>
     <string name="login_submit">Sign in</string>
+    <string name="login_code">Verification code</string>
+    <string name="login_verify_submit">Verify and sign in</string>
+    <string name="login_code_sent_to">Verification code sent to %1$s</string>
+    <string name="login_resend_code">Resend code</string>
+    <string name="login_resend_wait">Resend in %1$d s</string>
+    <string name="login_code_resent">Verification code resent</string>
+    <string name="login_channel_sms">SMS · %1$s</string>
+    <string name="login_channel_email">Email · %1$s</string>
     <string name="login_site_title">Choose an account</string>
     <string name="login_site">Site %1$s · %2$s</string>
 

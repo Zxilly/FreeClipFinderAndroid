@@ -61,6 +61,8 @@ class KtorWire internal constructor(
 
     override suspend fun postJson(url: Url, headers: Headers, body: JsonObject) = request(url, HttpMethod.Post, headers.withContentType(mediaType), wireJson.encodeToString(body).encodeToByteArray())
 
+    override suspend fun postText(url: Url, headers: Headers, mediaType: String, body: String) = request(url, HttpMethod.Post, headers.withContentType(mediaType), body.encodeToByteArray())
+
     override suspend fun postForm(url: Url, headers: Headers, body: Map<String, String>): WireReply<Url> {
         val encoded = body.entries.joinToString("&") { (name, value) ->
             name.encodeWireParameter(form = true) + "=" + value.encodeWireParameter(form = true)
@@ -93,14 +95,16 @@ class KtorWire internal constructor(
                 }
                 activeBody?.let { setBody(WireBody(it)) }
             }
-            cookies?.absorb(url, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+            val setCookies = response.headers.getAll(HttpHeaders.SetCookie).orEmpty()
+            cookies?.absorb(url, setCookies)
             val status = response.status.value
             val location = response.headers[HttpHeaders.Location]
             if (redirects == null || status !in REDIRECT_CODES || location == null) {
                 return WireReply(
                     url,
                     status,
-                    if (status == 204 || status == 205) "" else response.bodyAsText().removePrefix("\uFEFF")
+                    if (status == 204 || status == 205) "" else response.bodyAsText().removePrefix("\uFEFF"),
+                    setCookies
                 )
             }
             if (redirectCount == MAX_REDIRECTS) throw IOException("Too many redirects")

@@ -10,20 +10,12 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,21 +29,15 @@ import dev.zxilly.freeclipfinder.ui.components.FinderLoading
 import dev.zxilly.freeclipfinder.ui.devices.DeviceDetailScreen
 import dev.zxilly.freeclipfinder.ui.devices.DeviceListScreen
 import dev.zxilly.freeclipfinder.ui.devices.DevicesViewModel
-import dev.zxilly.freeclipfinder.ui.login.BrowserLoginScreen
 import dev.zxilly.freeclipfinder.ui.login.LoginScreen
 import dev.zxilly.freeclipfinder.ui.login.LoginViewModel
 import dev.zxilly.freeclipfinder.ui.settings.SettingsScreen
 import dev.zxilly.freeclipfinder.ui.settings.SettingsViewModel
 import dev.zxilly.freeclipfinder.ui.theme.LocalReducedMotion
-import kotlinx.coroutines.launch
-
 @Composable
 fun MainNavigation(session: FinderSession, login: LoginViewModel, devices: DevicesViewModel, bind: BindViewModel, settings: SettingsViewModel) {
     val ui by session.state.collectAsStateWithLifecycle()
     val backStack = rememberNavBackStack(Login)
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val resources = LocalResources.current
     val reduced = LocalReducedMotion.current
     val motion = MaterialTheme.motionScheme
     LaunchedEffect(ui.signedIn) {
@@ -69,7 +55,6 @@ fun MainNavigation(session: FinderSession, login: LoginViewModel, devices: Devic
     if (backStack.isEmpty()) return
     val back: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
     val openSettings: () -> Unit = { backStack.add(Settings) }
-    val openBrowser: () -> Unit = { if (backStack.lastOrNull() != BrowserLogin) backStack.add(BrowserLogin) }
 
     Box(Modifier.fillMaxSize()) {
         NavDisplay(
@@ -92,22 +77,7 @@ fun MainNavigation(session: FinderSession, login: LoginViewModel, devices: Devic
                 }
             },
             entryProvider = entryProvider {
-                entry<Login> { LoginScreen(login, openSettings, openBrowser) }
-                entry<BrowserLogin> {
-                    BrowserLoginScreen(
-                        onCookie = { cookie ->
-                            back()
-                            login.importBrowserCookie(cookie)
-                        },
-                        onLeave = { message ->
-                            back()
-                            scope.launch {
-                                val result = snackbar.showSnackbar(resources.getString(message), resources.getString(R.string.login_browser_retry), withDismissAction = true)
-                                if (result == SnackbarResult.ActionPerformed) openBrowser()
-                            }
-                        }
-                    )
-                }
+                entry<Login> { LoginScreen(login, openSettings) }
                 entry<Devices> {
                     val deviceUi by devices.ui.collectAsStateWithLifecycle()
                     DeviceListScreen(deviceUi, devices, openSettings, { backStack.add(Bind) }) { backStack.add(DeviceDetail(it.key)) }
@@ -117,9 +87,8 @@ fun MainNavigation(session: FinderSession, login: LoginViewModel, devices: Devic
                     DeviceDetailScreen(deviceUi.devices.firstOrNull { it.key == destination.key }, deviceUi.details[destination.key], devices, back)
                 }
                 entry<Bind> { BindScreen(bind, back) }
-                entry<Settings> { SettingsScreen(settings, back, openBrowser) }
+                entry<Settings> { SettingsScreen(settings, back) }
             }
         )
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp))
     }
 }

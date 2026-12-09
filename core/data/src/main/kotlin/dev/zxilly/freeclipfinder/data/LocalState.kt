@@ -20,6 +20,7 @@ import dev.zxilly.freeclipfinder.protocol.toHex
 import dev.zxilly.freeclipfinder.protocol.wireJson
 import java.io.IOException
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -65,6 +66,17 @@ class LocalState @Inject constructor(
         context.settings.edit { it[REFRESH] = minutes }
     }
 
+    suspend fun accountUuid(): String {
+        val data = context.settings.edit {
+            if (it[ACCOUNT_UUID].isNullOrBlank()) {
+                val bytes = ByteArray(18)
+                SecureRandom().nextBytes(bytes)
+                it[ACCOUNT_UUID] = bytes.joinToString("") { byte -> "%02X".format(byte) }
+            }
+        }
+        return data[ACCOUNT_UUID]!!
+    }
+
     suspend fun networkIds(): NetworkIds {
         val data = context.settings.edit {
             if (it[AAID] == null) it[AAID] = UUID.randomUUID().toString()
@@ -105,6 +117,7 @@ class LocalState @Inject constructor(
 
     companion object {
         private val ACCOUNT = stringPreferencesKey("account")
+        private val ACCOUNT_UUID = stringPreferencesKey("account_uuid")
         private val COOKIE_MODE = booleanPreferencesKey("cookie_mode")
         private val DEVICE_ID = stringPreferencesKey("device_id")
         private val FP = stringPreferencesKey("fingerprint")
@@ -148,14 +161,36 @@ class SecretStore @Inject constructor(@param:ApplicationContext private val cont
 
     fun sessionOpened(): Long = preferences.getLong(SESSION_STARTED, 0L)
     fun sessionUser(): String? = preferences.getString(SESSION_USER, null)
-    fun sessionOpened(time: Long, user: String?) = write {
+    fun sessionSiteId(): String = preferences.getString(SESSION_SITE_ID, null)?.takeIf(String::isNotBlank) ?: "1"
+    fun sessionSiteDomain(): String? = preferences.getString(SESSION_SITE_DOMAIN, null)?.takeIf(String::isNotBlank)
+    fun sessionOauthDomain(): String? = preferences.getString(SESSION_OAUTH_DOMAIN, null)?.takeIf(String::isNotBlank)
+
+    fun sessionOpened(
+        time: Long,
+        user: String?,
+        siteId: String = "1",
+        siteDomain: String? = null,
+        oauthDomain: String? = null
+    ) = write {
         putLong(SESSION_STARTED, time)
         putString(SESSION_USER, user)
+        putString(SESSION_SITE_ID, siteId.ifBlank { "1" })
+        if (!siteDomain.isNullOrBlank()) putString(SESSION_SITE_DOMAIN, siteDomain) else remove(SESSION_SITE_DOMAIN)
+        if (!oauthDomain.isNullOrBlank()) putString(SESSION_OAUTH_DOMAIN, oauthDomain) else remove(SESSION_OAUTH_DOMAIN)
     }
+
+    fun updateSessionDomains(siteDomain: String?, oauthDomain: String?) = write {
+        if (!siteDomain.isNullOrBlank()) putString(SESSION_SITE_DOMAIN, siteDomain)
+        if (!oauthDomain.isNullOrBlank()) putString(SESSION_OAUTH_DOMAIN, oauthDomain)
+    }
+
     fun clearSession() = write {
         remove(COOKIES)
         remove(SESSION_STARTED)
         remove(SESSION_USER)
+        remove(SESSION_SITE_ID)
+        remove(SESSION_SITE_DOMAIN)
+        remove(SESSION_OAUTH_DOMAIN)
         remove(BASE_ST)
     }
 
@@ -172,5 +207,8 @@ class SecretStore @Inject constructor(@param:ApplicationContext private val cont
         private const val BASE_ST = "base_service_token"
         private const val SESSION_STARTED = "session_started"
         private const val SESSION_USER = "session_user"
+        private const val SESSION_SITE_ID = "session_site_id"
+        private const val SESSION_SITE_DOMAIN = "session_site_domain"
+        private const val SESSION_OAUTH_DOMAIN = "session_oauth_domain"
     }
 }

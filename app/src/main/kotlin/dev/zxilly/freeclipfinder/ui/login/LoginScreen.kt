@@ -7,19 +7,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -27,7 +22,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,35 +47,53 @@ import dev.zxilly.freeclipfinder.ui.components.FinderButton
 import dev.zxilly.freeclipfinder.ui.components.FinderFeedback
 import dev.zxilly.freeclipfinder.ui.components.FinderIcon
 import dev.zxilly.freeclipfinder.ui.components.Page
-import dev.zxilly.freeclipfinder.ui.components.SecretField
 import dev.zxilly.freeclipfinder.ui.theme.AcousticArch
 import dev.zxilly.freeclipfinder.ui.theme.LocalFinderColors
 import dev.zxilly.freeclipfinder.ui.theme.acousticGlow
+import kotlinx.coroutines.delay
 
 @Composable
-fun LoginScreen(model: LoginViewModel, settings: () -> Unit, browser: () -> Unit) {
+fun LoginScreen(model: LoginViewModel, settings: () -> Unit) {
     val ui by model.ui.collectAsStateWithLifecycle()
-    val sites by model.sites.collectAsStateWithLifecycle()
-    var mode by rememberSaveable(ui.cookieMode) { mutableStateOf(ui.cookieMode) }
     var account by rememberSaveable(ui.account) { mutableStateOf(ui.account) }
     var password by remember { mutableStateOf("") }
-    var cookie by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
-    val busy = ui.login is UiState.Loading
-    val submit = !busy && if (mode) cookie.isNotBlank() else account.isNotBlank() && password.isNotBlank()
-    val browserBusy by model.browserBusy.collectAsStateWithLifecycle()
-    val verification = (ui.login as? UiState.Error)?.error?.problem.let { it == dev.zxilly.freeclipfinder.model.Problem.VERIFICATION }
-    fun signIn() {
-        if (!submit) return
-        if (mode) {
-            model.paste(cookie)
-            cookie = ""
+    var resendCooldown by remember { mutableIntStateOf(0) }
+
+    val verification = ui.verification
+    val sites = ui.loginSites
+    val busy = ui.login is UiState.Loading || ui.resend is UiState.Loading
+    val inChallenge = verification != null || sites.isNotEmpty()
+    val canSubmit = !busy && account.isNotBlank() && password.isNotBlank() &&
+        (verification == null || code.isNotBlank()) && sites.isEmpty()
+
+    LaunchedEffect(verification?.selected?.name, verification?.selected?.accountType) {
+        if (verification != null) {
+            resendCooldown = 60
         } else {
-            model.login(account, password)
-            password = ""
-            visible = false
+            resendCooldown = 0
+            code = ""
         }
     }
+
+    LaunchedEffect(resendCooldown) {
+        if (resendCooldown > 0) {
+            delay(1_000)
+            resendCooldown -= 1
+        }
+    }
+
+    fun signIn() {
+        if (!canSubmit) return
+        visible = false
+        if (verification != null) {
+            model.verify(account, password, code)
+        } else {
+            model.login(account, password)
+        }
+    }
+
     val colors = MaterialTheme.colorScheme
     val dark = LocalFinderColors.current.dark
     Page(
@@ -110,85 +125,157 @@ fun LoginScreen(model: LoginViewModel, settings: () -> Unit, browser: () -> Unit
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.login_title), style = MaterialTheme.typography.titleMediumEmphasized)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(!mode, { mode = false }, { Text(stringResource(R.string.login_account_mode)) }, enabled = !busy)
-                        FilterChip(mode, { mode = true }, { Text(stringResource(R.string.login_cookie_mode)) }, enabled = !busy)
-                    }
-                    if (mode) {
-                        SecretField(cookie, { cookie = it }, R.string.cookie_label, !busy)
-                    } else {
-                        OutlinedTextField(
-                            account, { account = it }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                            label = { Text(stringResource(R.string.account_label)) }, shape = MaterialTheme.shapes.medium,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-                            trailingIcon = if (account.isEmpty()) {
-                                null
-                            } else {
-                                { IconButton(onClick = { account = "" }, enabled = !busy) { FinderIcon(R.drawable.finder_close, stringResource(R.string.login_clear_account)) } }
+                    OutlinedTextField(
+                        account,
+                        {
+                            account = it
+                            if (inChallenge) model.cancelChallenge()
+                        },
+                        Modifier.fillMaxWidth(),
+                        enabled = !busy && !inChallenge,
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.account_label)) },
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                        trailingIcon = if (account.isEmpty() || inChallenge) {
+                            null
+                        } else {
+                            { IconButton(onClick = { account = "" }, enabled = !busy) { FinderIcon(R.drawable.finder_close, stringResource(R.string.login_clear_account)) } }
+                        }
+                    )
+                    OutlinedTextField(
+                        password,
+                        { password = it },
+                        Modifier.fillMaxWidth(),
+                        enabled = !busy && !inChallenge,
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.password_label)) },
+                        shape = MaterialTheme.shapes.medium,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { signIn() }),
+                        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { visible = !visible }, enabled = !busy && !inChallenge) {
+                                FinderIcon(
+                                    if (visible) R.drawable.finder_hide else R.drawable.finder_eye,
+                                    stringResource(if (visible) R.string.login_hide_password else R.string.login_show_password)
+                                )
                             }
-                        )
-                        OutlinedTextField(
-                            password, { password = it }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
-                            label = { Text(stringResource(R.string.password_label)) }, shape = MaterialTheme.shapes.medium,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { signIn() }),
-                            visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { visible = !visible }, enabled = !busy) {
-                                    FinderIcon(
-                                        if (visible) R.drawable.finder_hide else R.drawable.finder_eye,
-                                        stringResource(if (visible) R.string.login_hide_password else R.string.login_show_password)
+                        }
+                    )
+
+                    if (sites.isNotEmpty()) {
+                        Text(stringResource(R.string.login_site_title), style = MaterialTheme.typography.titleSmall)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (option in sites) {
+                                val label = option.nickName.ifBlank { option.loginId.ifBlank { account } }
+                                val meta = listOfNotNull(
+                                    option.countryCode.takeIf(String::isNotBlank)?.let { "+$it" },
+                                    option.regCountryCode.takeIf(String::isNotBlank)
+                                ).joinToString(" · ")
+                                OutlinedButton(
+                                    onClick = { model.login(account, password, option) },
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        if (meta.isNotEmpty()) "$label ($meta)" else stringResource(R.string.login_site, option.siteId.toString(), label),
+                                        maxLines = 1
                                     )
                                 }
                             }
-                        )
-                    }
-                    FinderFeedback(ui.login, showLoading = false)
-                    FinderButton(
-                        stringResource(if (mode) R.string.login_use_cookie else R.string.login_submit),
-                        ::signIn,
-                        Modifier.fillMaxWidth(),
-                        enabled = submit,
-                        busyLabel = if (busy || browserBusy) stringResource(if (browserBusy) R.string.login_browser_sync else R.string.login_submit) else null
-                    )
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HorizontalDivider(Modifier.weight(1f))
-                Text(stringResource(R.string.login_or), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                HorizontalDivider(Modifier.weight(1f))
-            }
-            FinderButton(
-                stringResource(R.string.login_browser),
-                browser,
-                Modifier.fillMaxWidth(),
-                enabled = !busy && !browserBusy,
-                tonal = !verification,
-                icon = R.drawable.finder_globe
-            )
-            Text(
-                stringResource(R.string.login_browser_hint),
-                Modifier.fillMaxWidth(),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-        }
-    }
-    if (sites.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = model::cancelSite,
-            title = { Text(stringResource(R.string.login_site_title), style = MaterialTheme.typography.titleLarge) },
-            text = {
-                Column(Modifier.heightIn(max = 290.dp).verticalScroll(rememberScrollState())) {
-                    sites.forEach { choice ->
-                        OutlinedButton(onClick = { model.selectSite(choice) }, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.login_site, choice.siteId, choice.loginId))
+                        }
+                        TextButton(onClick = model::cancelChallenge, enabled = !busy) {
+                            Text(stringResource(R.string.cancel))
                         }
                     }
+
+                    if (verification != null) {
+                        Text(
+                            stringResource(R.string.login_code_sent_to, verification.selected.name),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.primary
+                        )
+                        if (verification.channels.size > 1) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                for (channel in verification.channels) {
+                                    val selected = channel.name == verification.selected.name &&
+                                        channel.accountType == verification.selected.accountType
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            if (!selected && !busy) {
+                                                code = ""
+                                                model.resendCode(channel)
+                                                resendCooldown = 60
+                                            }
+                                        },
+                                        enabled = !busy,
+                                        label = {
+                                            Text(
+                                                stringResource(
+                                                    if (channel.isEmail) R.string.login_channel_email else R.string.login_channel_sms,
+                                                    channel.name
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            code,
+                            { code = it },
+                            Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            singleLine = true,
+                            label = { Text(stringResource(R.string.login_code)) },
+                            shape = MaterialTheme.shapes.medium,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { signIn() })
+                        )
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    model.resendCode(verification.selected)
+                                    resendCooldown = 60
+                                },
+                                enabled = !busy && resendCooldown == 0
+                            ) {
+                                Text(
+                                    if (resendCooldown > 0) {
+                                        stringResource(R.string.login_resend_wait, resendCooldown)
+                                    } else {
+                                        stringResource(R.string.login_resend_code)
+                                    }
+                                )
+                            }
+                            TextButton(onClick = model::cancelChallenge, enabled = !busy) {
+                                Text(stringResource(R.string.cancel))
+                            }
+                        }
+                        FinderFeedback(ui.resend, done = R.string.login_code_resent, showLoading = false)
+                    }
+
+                    FinderFeedback(ui.login, showLoading = false)
+                    if (sites.isEmpty()) {
+                        FinderButton(
+                            stringResource(if (verification != null) R.string.login_verify_submit else R.string.login_submit),
+                            ::signIn,
+                            Modifier.fillMaxWidth(),
+                            enabled = canSubmit,
+                            busyLabel = if (busy) stringResource(R.string.login_submit) else null
+                        )
+                    }
                 }
-            },
-            confirmButton = { TextButton(onClick = model::cancelSite) { Text(stringResource(R.string.cancel)) } }
-        )
+            }
+        }
     }
 }

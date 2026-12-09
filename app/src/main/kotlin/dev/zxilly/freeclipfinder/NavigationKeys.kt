@@ -5,8 +5,6 @@ import kotlinx.serialization.Serializable
 
 @Serializable data object Login : NavKey
 
-@Serializable data object BrowserLogin : NavKey
-
 @Serializable data object Devices : NavKey
 
 @Serializable data class DeviceDetail(val key: String) : NavKey
