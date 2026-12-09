@@ -2,22 +2,18 @@ package dev.zxilly.freeclipfinder.ui.devices
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
-import android.graphics.drawable.BitmapDrawable
+import android.graphics.Point as ScreenPoint
 import android.view.MotionEvent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -37,12 +33,11 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.util.MapTileIndex
 import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
-import org.osmdroid.views.overlay.Marker
-import org.osmdroid.views.overlay.Polygon
+import org.osmdroid.views.overlay.Overlay
 
 /**
  * Interactive embedded map powered by osmdroid (zero API key, zero GMS).
- * Automatically renders Amap Retina GCJ-02 tiles inside Mainland China (exact road alignment)
+ * Automatically renders Amap GCJ-02 tiles inside Mainland China (exact road alignment)
  * and CartoDB Retina WGS-84 tiles outside China or when Google Maps is selected.
  */
 @SuppressLint("ClickableViewAccessibility")
@@ -68,32 +63,26 @@ internal fun EmbeddedLocationMap(
         true
     }
 
-    var mapViewRef by remember { mutableStateOf<MapView?>(null) }
+    val mapHolder = remember { arrayOfNulls<MapView>(1) }
+    val overlay = remember(context) { LocationBeaconOverlay(context.resources.displayMetrics.density) }
 
-    val primaryIcon = remember(context, primaryColor) { createBeaconDrawable(context, primaryColor, selected = true) }
-    val secondaryIcon = remember(context, secondaryColor) { createBeaconDrawable(context, secondaryColor, selected = false) }
-
-    DisposableEffect(lifecycleOwner, mapViewRef) {
-        val mapView = mapViewRef
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> mapView?.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView?.onPause()
+                Lifecycle.Event.ON_RESUME -> mapHolder[0]?.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapHolder[0]?.onPause()
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView?.onPause()
-            mapView?.onDetach()
         }
     }
 
-    LaunchedEffect(mapViewRef, selected.wgs84, selected.gcj02, useAmap, recenterToken) {
-        val mapView = mapViewRef ?: return@LaunchedEffect
+    LaunchedEffect(selected.wgs84, selected.gcj02, useAmap, recenterToken) {
+        val mapView = mapHolder[0] ?: return@LaunchedEffect
         val target = selected.geoPoint(useAmap)
-        mapView.controller.setZoom(DEFAULT_ZOOM)
         mapView.controller.animateTo(target, DEFAULT_ZOOM, 350L)
     }
 
@@ -101,10 +90,11 @@ internal fun EmbeddedLocationMap(
         modifier = modifier,
         factory = { ctx ->
             MapView(ctx).apply {
+                setUseDataConnection(true)
                 setMultiTouchControls(true)
                 isTilesScaledToDpi = true
                 minZoomLevel = 4.0
-                maxZoomLevel = 19.0
+                maxZoomLevel = 18.0
                 zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
                 setOnTouchListener { view, event ->
                     when (event.actionMasked) {
@@ -119,31 +109,32 @@ internal fun EmbeddedLocationMap(
                     false
                 }
                 applyTileSource(this, useAmap, dark)
+                overlay.update(positions, selectedIndex, useAmap, primaryColor, secondaryColor)
+                overlays.add(overlay)
                 controller.setZoom(DEFAULT_ZOOM)
                 controller.setCenter(selected.geoPoint(useAmap))
                 onResume()
-                mapViewRef = this
+                mapHolder[0] = this
             }
         },
         update = { mapView ->
             applyTileSource(mapView, useAmap, dark)
-            updateOverlays(
-                mapView = mapView,
-                positions = positions,
-                selectedIndex = selectedIndex,
-                useAmap = useAmap,
-                primaryColor = primaryColor,
-                primaryIcon = primaryIcon,
-                secondaryIcon = secondaryIcon
-            )
+            overlay.update(positions, selectedIndex, useAmap, primaryColor, secondaryColor)
             mapView.invalidate()
+        },
+        onRelease = { mapView ->
+            mapHolder[0] = null
+            mapView.onPause()
+            mapView.onDetach()
         }
     )
 }
 
 private fun configureOsmdroid(context: Context) {
     val config = Configuration.getInstance()
-    config.userAgentValue = context.packageName
+    config.userAgentValue = "Mozilla/5.0 (Linux; Android 14) FreeClipFinder/1.0"
+    config.tileDownloadThreads = 6
+    config.tileFileSystemThreads = 4
     val base = File(context.cacheDir, "osmdroid")
     val tiles = File(base, "tiles")
     base.mkdirs()
@@ -165,90 +156,101 @@ private fun Position.geoPoint(useAmap: Boolean): GeoPoint {
 
 private fun applyTileSource(mapView: MapView, useAmap: Boolean, dark: Boolean) {
     val desiredSource = when {
-        useAmap -> AMAP_RETINA_SOURCE
+        useAmap -> AMAP_ROAD_SOURCE
         dark -> CARTO_DARK_SOURCE
         else -> CARTO_LIGHT_SOURCE
     }
     if (mapView.tileProvider.tileSource.name() != desiredSource.name()) {
         mapView.setTileSource(desiredSource)
     }
-    mapView.overlayManager.tilesOverlay.setColorFilter(
-        if (useAmap && dark) DARK_MAP_FILTER else null
-    )
+    val overlay = mapView.overlayManager.tilesOverlay
+    overlay.loadingBackgroundColor = if (dark) 0xFF161B22.toInt() else 0xFFEFEFEF.toInt()
+    overlay.loadingLineColor = if (dark) 0xFF262C36.toInt() else 0xFFDADADA.toInt()
+    overlay.setColorFilter(if (useAmap && dark) DARK_MAP_FILTER else null)
 }
 
-private fun updateOverlays(
-    mapView: MapView,
-    positions: List<Position>,
-    selectedIndex: Int,
-    useAmap: Boolean,
-    primaryColor: Int,
-    primaryIcon: BitmapDrawable,
-    secondaryIcon: BitmapDrawable
-) {
-    mapView.overlays.clear()
-    val selected = positions.getOrNull(selectedIndex) ?: positions.firstOrNull() ?: return
-    val center = selected.geoPoint(useAmap)
+private class LocationBeaconOverlay(private val density: Float) : Overlay() {
+    private var positions: List<Position> = emptyList()
+    private var selectedIndex: Int = 0
+    private var useAmap: Boolean = true
+    private var primaryColor: Int = 0xFF3B82F6.toInt()
+    private var secondaryColor: Int = 0xFF6B7280.toInt()
 
-    val accuracyMeters = (selected.accuracy ?: 25.0).coerceIn(10.0, 500.0)
-    val circle = Polygon(mapView).apply {
-        points = Polygon.pointsAsCircle(center, accuracyMeters)
-        fillPaint.color = withAlpha(primaryColor, 0x26)
-        outlinePaint.color = withAlpha(primaryColor, 0x99)
-        outlinePaint.strokeWidth = 2.5f
-        infoWindow = null
+    private val screenPoint = ScreenPoint()
+    private val accuracyFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val accuracyStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * density
     }
-    mapView.overlays.add(circle)
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = withAlpha(AndroidColor.BLACK, 0x40)
+    }
+    private val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = AndroidColor.WHITE
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
-    positions.forEachIndexed { index, position ->
-        if (index == selectedIndex) return@forEachIndexed
-        val marker = Marker(mapView).apply {
-            this.position = position.geoPoint(useAmap)
-            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-            icon = secondaryIcon
-            infoWindow = null
+    fun update(
+        positions: List<Position>,
+        selectedIndex: Int,
+        useAmap: Boolean,
+        primaryColor: Int,
+        secondaryColor: Int
+    ) {
+        this.positions = positions
+        this.selectedIndex = selectedIndex
+        this.useAmap = useAmap
+        this.primaryColor = primaryColor
+        this.secondaryColor = secondaryColor
+    }
+
+    override fun draw(canvas: Canvas, mapView: MapView, shadow: Boolean) {
+        if (shadow || positions.isEmpty()) return
+        val projection = mapView.projection
+        val selected = positions.getOrNull(selectedIndex) ?: positions.first()
+        val selectedGeo = selected.geoPoint(useAmap)
+        projection.toPixels(selectedGeo, screenPoint)
+        val cx = screenPoint.x.toFloat()
+        val cy = screenPoint.y.toFloat()
+
+        val accuracyMeters = (selected.accuracy ?: 25.0).coerceIn(10.0, 500.0).toFloat()
+        val radiusPx = projection.metersToPixels(accuracyMeters, selectedGeo.latitude, mapView.zoomLevelDouble)
+            .coerceIn(18f * density, 140f * density)
+
+        accuracyFillPaint.color = withAlpha(primaryColor, 0x26)
+        accuracyStrokePaint.color = withAlpha(primaryColor, 0x88)
+        canvas.drawCircle(cx, cy, radiusPx, accuracyFillPaint)
+        canvas.drawCircle(cx, cy, radiusPx, accuracyStrokePaint)
+
+        positions.forEachIndexed { index, item ->
+            if (index == selectedIndex) return@forEachIndexed
+            projection.toPixels(item.geoPoint(useAmap), screenPoint)
+            val sx = screenPoint.x.toFloat()
+            val sy = screenPoint.y.toFloat()
+            canvas.drawCircle(sx, sy, 6.5f * density, whitePaint)
+            dotPaint.color = secondaryColor
+            canvas.drawCircle(sx, sy, 4.5f * density, dotPaint)
         }
-        mapView.overlays.add(marker)
-    }
 
-    val selectedMarker = Marker(mapView).apply {
-        this.position = center
-        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-        icon = primaryIcon
-        infoWindow = null
+        canvas.drawCircle(cx, cy + 1.5f * density, 11f * density, shadowPaint)
+        canvas.drawCircle(cx, cy, 10.5f * density, whitePaint)
+        dotPaint.color = primaryColor
+        canvas.drawCircle(cx, cy, 7.5f * density, dotPaint)
     }
-    mapView.overlays.add(selectedMarker)
-}
-
-private fun createBeaconDrawable(context: Context, color: Int, selected: Boolean): BitmapDrawable {
-    val density = context.resources.displayMetrics.density
-    val sizeDp = if (selected) 26f else 16f
-    val sizePx = (sizeDp * density).toInt().coerceAtLeast(16)
-    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val cx = sizePx / 2f
-    val cy = sizePx / 2f
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    if (selected) {
-        paint.color = withAlpha(AndroidColor.BLACK, 0x38)
-        canvas.drawCircle(cx, cy + 1.5f * density, cx - 1.5f * density, paint)
-    }
-    paint.color = AndroidColor.WHITE
-    canvas.drawCircle(cx, cy, cx - 2f * density, paint)
-    paint.color = color
-    canvas.drawCircle(cx, cy, cx - (if (selected) 5f else 4f) * density, paint)
-    return BitmapDrawable(context.resources, bitmap)
 }
 
 private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
 
 private const val DEFAULT_ZOOM = 16.5
 
-private val AMAP_RETINA_SOURCE = object : OnlineTileSourceBase(
-    "AmapRetina",
+// Amap public HTTPS vector-rendered road tiles (256x256 PNGs, scale=2 for crisp mobile labels, GCJ-02).
+private val AMAP_ROAD_SOURCE = object : OnlineTileSourceBase(
+    "AmapRoad256",
     3,
     18,
-    512,
+    256,
     ".png",
     arrayOf(
         "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=2&style=8",
