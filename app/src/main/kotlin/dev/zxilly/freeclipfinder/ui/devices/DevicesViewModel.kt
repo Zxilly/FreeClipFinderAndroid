@@ -78,7 +78,17 @@ class DevicesViewModel @Inject constructor(
         listJob = viewModelScope.launch {
             session.perform({ state -> mutableUi.update { it.copy(list = state) } }) {
                 val items = repository.devices()
-                mutableUi.update { it.copy(devices = items, lastSync = System.currentTimeMillis()) }
+                val keysByDevice = items.associate { entry ->
+                    entry.key to repository.pairedKeys(entry).associate { it.fid to it.displayName }
+                }
+                mutableUi.update { current ->
+                    val mergedDetails = current.details.toMutableMap()
+                    for ((key, keyNames) in keysByDevice) {
+                        val existing = mergedDetails[key] ?: DetailUi()
+                        mergedDetails[key] = existing.copy(keyNames = keyNames)
+                    }
+                    current.copy(devices = items, details = mergedDetails, lastSync = System.currentTimeMillis())
+                }
             }
         }
     }

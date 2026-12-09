@@ -241,7 +241,9 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
     } else {
         Modifier
     }
+    val hasKeys = state.keyNames.isNotEmpty()
     val status = when {
+        entry.group == DeviceGroup.TAG && !hasKeys -> R.string.device_unpaired_key
         location.stale -> R.string.location_stale
         location.positions.isNotEmpty() -> R.string.location_available
         else -> R.string.location_empty
@@ -290,6 +292,11 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                 FinderButton(stringResource(R.string.devices_controls), open, Modifier.weight(1f), icon = R.drawable.finder_pin, height = 48.dp)
                 if (entry.device.canBell || entry.group == DeviceGroup.TAG) {
                     val isNearby = entry.group == DeviceGroup.TAG || !entry.device.canBell
+                    val ringEnabled = if (isNearby) {
+                        hasKeys && state.actions !is UiState.Loading
+                    } else {
+                        state.cooldown == 0 && state.actions !is UiState.Loading
+                    }
                     var expanded by remember { mutableStateOf(false) }
                     Box {
                         val ringLabel = stringResource(if (isNearby) R.string.ring_near else R.string.ring_cloud)
@@ -297,7 +304,7 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                             leadingButton = {
                                 SplitButtonDefaults.TonalLeadingButton(
                                     onClick = ring,
-                                    enabled = (isNearby || state.cooldown == 0) && state.actions !is UiState.Loading,
+                                    enabled = ringEnabled,
                                     modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = ringLabel }
                                 ) {
                                     Text(stringResource(R.string.ring_quick))
@@ -307,6 +314,7 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                                 SplitButtonDefaults.TonalTrailingButton(
                                     checked = expanded,
                                     onCheckedChange = { expanded = it },
+                                    enabled = ringEnabled,
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     FinderIcon(R.drawable.finder_more, stringResource(R.string.ring_transport))
@@ -320,7 +328,7 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                                     expanded = false
                                     ring()
                                 },
-                                enabled = (isNearby || state.cooldown == 0) && state.actions !is UiState.Loading
+                                enabled = ringEnabled
                             )
                             DropdownMenuItem({ Text(stringResource(R.string.devices_controls)) }, {
                                 expanded = false

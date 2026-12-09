@@ -221,4 +221,5 @@
     <string name="device_serial_label">Serial</string>
     <string name="settings_refresh_title">Auto-refresh interval</string>
     <string name="bind_idle_hint">Keep your earbuds in the open charging case near your phone, then tap below to scan.</string>
+    <string name="device_unpaired_key">Key needed</string>
 </resources>
