@@ -7,21 +7,27 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -40,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -64,7 +71,6 @@ import dev.zxilly.freeclipfinder.ui.components.FinderChoices
 import dev.zxilly.freeclipfinder.ui.components.FinderFeedback
 import dev.zxilly.freeclipfinder.ui.components.FinderIcon
 import dev.zxilly.freeclipfinder.ui.components.Panel
-import dev.zxilly.freeclipfinder.ui.components.SecretField
 import dev.zxilly.freeclipfinder.ui.components.StatusPill
 import dev.zxilly.freeclipfinder.ui.components.errorText
 import dev.zxilly.freeclipfinder.ui.components.rememberRuntimePermissions
@@ -80,7 +86,6 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
     val keyExport by model.keyExport.collectAsStateWithLifecycle()
     val keyTransfer by model.keyTransfer.collectAsStateWithLifecycle()
     val preferences = LocalUiPreferences.current
-    var token by remember { mutableStateOf("") }
     var refresh by remember(ui.refresh) { mutableStateOf(ui.refresh.toString()) }
     var refreshSheet by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
@@ -89,6 +94,12 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
     val busy = state is UiState.Loading || ui.login is UiState.Loading || keyTransfer is UiState.Loading
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val scheme = MaterialTheme.colorScheme
+    val refreshLabel = if (ui.refresh == 0) {
+        stringResource(R.string.settings_refresh_off)
+    } else {
+        pluralStringResource(R.plurals.settings_refresh_preset, ui.refresh, ui.refresh)
+    }
+
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
@@ -97,25 +108,34 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                     title = {
                         Text(
                             stringResource(R.string.settings_title),
-                            style =
-                                if (scroll.state.collapsedFraction > 0.8f) MaterialTheme.typography.titleLargeEmphasized else MaterialTheme.typography.headlineLargeEmphasized
+                            style = if (scroll.state.collapsedFraction > 0.8f) {
+                                MaterialTheme.typography.titleLargeEmphasized
+                            } else {
+                                MaterialTheme.typography.headlineLargeEmphasized
+                            }
                         )
                     },
                     navigationIcon = { IconButton(onClick = back) { FinderIcon(R.drawable.finder_back, stringResource(R.string.back)) } },
                     scrollBehavior = scroll,
                     colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = scheme.surface.copy(alpha = 0.90f))
                 )
-                if (scroll.state.overlappedFraction > 0.01f) HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.5f))
+                if (scroll.state.overlappedFraction > 0.01f) {
+                    HorizontalDivider(thickness = 0.5.dp, color = scheme.outlineVariant.copy(alpha = 0.5f))
+                }
             }
         }
     ) { padding ->
         Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            Modifier
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Panel {
                 SectionHeading(R.string.settings_appearance)
-                Text(stringResource(R.string.settings_theme), style = MaterialTheme.typography.titleMedium)
+                SettingLabel(R.string.settings_theme)
                 FinderChoices(ThemeMode.entries, preferences.theme, { mode ->
                     stringResource(
                         when (mode) {
@@ -125,7 +145,8 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                         }
                     )
                 }, preferences::changeTheme)
-                Text(stringResource(R.string.settings_language), style = MaterialTheme.typography.titleMedium)
+                SectionDivider()
+                SettingLabel(R.string.settings_language)
                 FinderChoices(UiLanguage.entries, preferences.language, { language ->
                     stringResource(
                         when (language) {
@@ -136,28 +157,33 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                     )
                 }, preferences::changeLanguage)
             }
+
             Panel {
                 SectionHeading(R.string.settings_finding)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val label = stringResource(R.string.settings_ring_safety)
-                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                val ringLabel = stringResource(R.string.settings_ring_safety)
+                SettingsRow(title = ringLabel) {
                     Switch(
-                        preferences.confirmRing,
-                        preferences::changeConfirmation,
-                        modifier = Modifier.then(
-                            Modifier.semantics { contentDescription = label }
-                        )
+                        checked = preferences.confirmRing,
+                        onCheckedChange = preferences::changeConfirmation,
+                        modifier = Modifier.semantics { contentDescription = ringLabel }
                     )
                 }
-                OutlinedButton(onClick = { refreshSheet = true }, enabled = !busy) {
-                    Text(stringResource(R.string.refresh_interval))
+                SectionDivider()
+                SettingsRow(
+                    title = stringResource(R.string.settings_refresh_title),
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.medium)
+                        .clickable(enabled = !busy) { refreshSheet = true }
+                        .padding(vertical = 2.dp)
+                ) {
+                    StatusPill(
+                        label = refreshLabel,
+                        background = scheme.secondaryContainer,
+                        foreground = scheme.onSecondaryContainer
+                    )
                 }
-                Text(
-                    if (ui.refresh == 0) stringResource(R.string.settings_refresh_off) else pluralStringResource(R.plurals.settings_refresh_preset, ui.refresh, ui.refresh),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = scheme.onSurfaceVariant
-                )
-                Text(stringResource(R.string.settings_map), style = MaterialTheme.typography.titleMedium)
+                SectionDivider()
+                SettingLabel(R.string.settings_map)
                 FinderChoices(MapApp.entries, preferences.map, { app ->
                     stringResource(
                         when (app) {
@@ -169,6 +195,7 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                 }, preferences::changeMap)
                 FinderFeedback(state, R.string.settings_saved)
             }
+
             Panel {
                 SectionHeading(R.string.settings_key_transfer)
                 Text(
@@ -176,26 +203,32 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     FinderButton(
-                        stringResource(R.string.settings_key_export),
+                        label = stringResource(R.string.settings_key_export),
                         onClick = model::exportPairingKeys,
+                        modifier = Modifier.weight(1f),
                         enabled = !busy,
                         tonal = true,
-                        height = 44.dp
+                        height = 46.dp
                     )
                     FinderButton(
-                        stringResource(R.string.settings_key_import),
+                        label = stringResource(R.string.settings_key_import),
                         onClick = { cameraPermission.request { scanningQr = true } },
+                        modifier = Modifier.weight(1f),
                         enabled = !busy,
-                        height = 44.dp
+                        height = 46.dp
                     )
                 }
                 if (cameraPermission.denied) {
                     ErrorBanner(stringResource(R.string.key_scan_camera_permission_denied))
                 }
                 when (val transfer = keyTransfer) {
-                    is UiState.Loading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                    is UiState.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
 
                     is UiState.Error -> ErrorBanner(errorText(transfer.error.code, transfer.error.problem.name, transfer.error.detail))
 
@@ -208,84 +241,131 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                     UiState.Idle -> {}
                 }
             }
+
             Panel {
                 SectionHeading(R.string.settings_permissions)
-                PermissionStatus(R.string.settings_nearby_permission, GattClient.permissions().toList())
-                if (Build.VERSION.SDK_INT >= 33) PermissionStatus(R.string.settings_notify_permission, listOf(Manifest.permission.POST_NOTIFICATIONS))
+                PermissionRow(R.string.settings_nearby_permission, GattClient.permissions().toList())
+                if (Build.VERSION.SDK_INT >= 33) {
+                    SectionDivider()
+                    PermissionRow(R.string.settings_notify_permission, listOf(Manifest.permission.POST_NOTIFICATIONS))
+                }
             }
+
             Panel {
                 SectionHeading(R.string.settings_account_about)
-                Text(stringResource(R.string.settings_session), style = MaterialTheme.typography.titleMedium)
-                if (ui.account.isNotBlank()) {
+                val accountSubtitle = if (ui.account.isNotBlank()) {
                     val local = ui.account.substringBefore('@')
                     val masked = local.take(1) + "•••" + if ('@' in ui.account) "@" + ui.account.substringAfter('@') else local.takeLast(2)
-                    Text(stringResource(R.string.settings_account, masked))
+                    stringResource(R.string.settings_account, masked)
+                } else {
+                    null
                 }
-                Text(
-                    if (ui.signedIn == true) {
-                        stringResource(R.string.session_remaining, (ui.remaining + 3_599_999) / 3_600_000)
-                    } else {
-                        stringResource(R.string.session_inactive)
-                    },
-                    style = MaterialTheme.typography.bodySmall
-                )
+                val sessionText = if (ui.signedIn == true) {
+                    stringResource(R.string.session_remaining, (ui.remaining + 3_599_999) / 3_600_000)
+                } else {
+                    stringResource(R.string.session_inactive)
+                }
+                SettingsRow(
+                    title = accountSubtitle ?: stringResource(R.string.settings_session),
+                    subtitle = sessionText
+                ) {
+                    StatusPill(
+                        label = stringResource(if (ui.signedIn == true) R.string.settings_session_active else R.string.session_inactive),
+                        background = if (ui.signedIn == true) scheme.tertiaryContainer else scheme.surfaceContainerHighest,
+                        foreground = if (ui.signedIn == true) scheme.onTertiaryContainer else scheme.onSurfaceVariant
+                    )
+                }
                 FinderFeedback(ui.login, R.string.settings_saved)
-                HorizontalDivider()
-                Text(stringResource(R.string.settings_advanced), style = MaterialTheme.typography.titleMedium)
-                Text(stringResource(if (ui.hasToken) R.string.token_saved else R.string.token_missing))
-                SecretField(token, { token = it }, R.string.token_label, !busy)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        model.saveToken(token)
-                        token = ""
-                    }, enabled = !busy && token.isNotBlank()) { Text(stringResource(R.string.save)) }
-                    if (ui.hasToken) OutlinedButton(onClick = { model.saveToken("") }, enabled = !busy) { Text(stringResource(R.string.token_clear)) }
+                SectionDivider()
+                SettingsRow(title = stringResource(R.string.settings_version_label)) {
+                    Text(
+                        BuildConfig.VERSION_NAME,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant
+                    )
                 }
-                Text(stringResource(R.string.fingerprint_device))
-                SelectionContainer { Text(ui.deviceId ?: stringResource(R.string.unknown), style = MaterialTheme.typography.bodySmall) }
-                OutlinedButton(onClick = model::resetFingerprint, enabled = !busy && ui.deviceId != null) { Text(stringResource(R.string.fingerprint_reset)) }
-                Text(stringResource(R.string.settings_version, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
                 if (ui.signedIn == true) {
+                    Spacer(Modifier.height(2.dp))
                     OutlinedButton(
                         onClick = { logout = true },
                         enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        shape = CircleShape,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, scheme.error.copy(alpha = 0.5f))
+                        border = BorderStroke(1.dp, scheme.error.copy(alpha = 0.5f))
                     ) {
-                        Text(stringResource(R.string.settings_logout))
+                        Text(stringResource(R.string.settings_logout), style = MaterialTheme.typography.labelLargeEmphasized)
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
     }
+
     if (refreshSheet) {
         ModalBottomSheet(onDismissRequest = { refreshSheet = false }) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.refresh_interval), style = MaterialTheme.typography.titleLarge)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(stringResource(R.string.refresh_interval), style = MaterialTheme.typography.titleLargeEmphasized)
                 for (minutes in listOf(0, 5, 15, 30, 60)) {
-                    TextButton(onClick = {
-                        model.saveRefresh(minutes)
-                        refreshSheet = false
-                    }, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (minutes == 0) stringResource(R.string.settings_refresh_off) else pluralStringResource(R.plurals.settings_refresh_preset, minutes, minutes))
+                    val selected = ui.refresh == minutes
+                    val optionText = if (minutes == 0) {
+                        stringResource(R.string.settings_refresh_off)
+                    } else {
+                        pluralStringResource(R.plurals.settings_refresh_preset, minutes, minutes)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .clickable {
+                                model.saveRefresh(minutes)
+                                refreshSheet = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            optionText,
+                            style = if (selected) MaterialTheme.typography.titleSmallEmphasized else MaterialTheme.typography.bodyLarge,
+                            color = if (selected) scheme.primary else scheme.onSurface
+                        )
+                        if (selected) {
+                            FinderIcon(R.drawable.finder_check, tint = scheme.primary)
+                        }
                     }
                 }
+                SectionDivider()
                 OutlinedTextField(
-                    refresh,
-                    { refresh = it },
-                    Modifier.fillMaxWidth(),
+                    value = refresh,
+                    onValueChange = { refresh = it },
+                    modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.settings_refresh_custom)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     shape = MaterialTheme.shapes.medium
                 )
-                FinderButton(stringResource(R.string.refresh_save), {
-                    model.saveRefresh(refresh.toIntOrNull())
-                    refreshSheet = false
-                }, Modifier.fillMaxWidth())
+                FinderButton(
+                    label = stringResource(R.string.refresh_save),
+                    onClick = {
+                        model.saveRefresh(refresh.toIntOrNull())
+                        refreshSheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 50.dp
+                )
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
+
     if (logout) {
         AlertDialog(
             onDismissRequest = { logout = false },
@@ -299,9 +379,11 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
             dismissButton = { TextButton(onClick = { logout = false }) { Text(stringResource(R.string.cancel)) } }
         )
     }
+
     keyExport?.let { export ->
         PairingKeyExportDialog(export = export, onDismiss = model::dismissKeyExport)
     }
+
     if (scanningQr) {
         PairingKeyScannerDialog(
             onScanned = { payload ->
@@ -315,11 +397,51 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
 
 @Composable
 private fun SectionHeading(label: Int) {
-    Text(stringResource(label), style = MaterialTheme.typography.titleSmallEmphasized, color = MaterialTheme.colorScheme.primary)
+    Text(
+        stringResource(label),
+        style = MaterialTheme.typography.titleSmallEmphasized,
+        color = MaterialTheme.colorScheme.primary
+    )
 }
 
 @Composable
-private fun PermissionStatus(label: Int, permissions: List<String>) {
+private fun SettingLabel(label: Int) {
+    Text(
+        stringResource(label),
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+}
+
+@Composable
+private fun SectionDivider() {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+}
+
+@Composable
+private fun SettingsRow(
+    title: String,
+    subtitle: String? = null,
+    modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = 44.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        trailing()
+    }
+}
+
+@Composable
+private fun PermissionRow(label: Int, permissions: List<String>) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val colors = MaterialTheme.colorScheme
@@ -332,14 +454,18 @@ private fun PermissionStatus(label: Int, permissions: List<String>) {
     val granted = remember(context, permissions, generation) {
         permissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
     }
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(stringResource(label), style = MaterialTheme.typography.titleMedium, modifier = Modifier.align(Alignment.CenterVertically))
+    SettingsRow(title = stringResource(label)) {
         if (granted) {
             StatusPill(stringResource(R.string.settings_permission_on), colors.tertiaryContainer, colors.onTertiaryContainer)
         } else {
-            FinderButton(stringResource(R.string.settings_permission_open), {
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + context.packageName).toUri()))
-            }, tonal = true, height = 40.dp)
+            FinderButton(
+                label = stringResource(R.string.settings_permission_open),
+                onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, ("package:" + context.packageName).toUri()))
+                },
+                tonal = true,
+                height = 38.dp
+            )
         }
     }
 }

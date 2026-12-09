@@ -99,7 +99,9 @@ fun LoginScreen(model: LoginViewModel, settings: () -> Unit) {
     Page(
         "",
         action = {
-            TextButton(onClick = settings, enabled = !busy) { Text(stringResource(R.string.settings_title)) }
+            TextButton(onClick = settings, enabled = !busy, modifier = Modifier.padding(end = 4.dp)) {
+                Text(stringResource(R.string.settings_title))
+            }
         },
         background = Modifier.acousticGlow(
             220.dp,

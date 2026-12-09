@@ -201,4 +201,23 @@
     <string name="key_scan_camera_permission_denied">需要相机权限才能扫描二维码，请在系统设置中开启相机权限。</string>
     <string name="error_pairing_key_empty">当前设备没有可导出的本地配对密钥</string>
     <string name="error_qr_key_format">配对密钥二维码格式无效或校验失败</string>
+    <string name="settings_session_active">已登录</string>
+    <string name="settings_version_label">应用版本</string>
+    <string name="bind_spp_title">已连接蓝牙耳机（快捷预检）</string>
+    <string name="bind_spp_desc">读取已连接耳机的离线查找就绪状态、开关及查找 MAC。</string>
+    <string name="bind_spp_inspect">读取状态</string>
+    <string name="bind_spp_ready_label">配对就绪</string>
+    <string name="bind_spp_ready_ok">已就绪</string>
+    <string name="bind_spp_ready_wait">请入盒开盖</string>
+    <string name="bind_spp_mac_label">查找 MAC</string>
+    <string name="bind_spp_activation_label">激活状态</string>
+    <string name="bind_spp_switch_label">离线开关</string>
+    <string name="bind_spp_firmware_label">充电盒版本</string>
+    <string name="bind_spp_enable_switch">开启开关</string>
+    <string name="bind_spp_activate">激活远程定位</string>
+    <string name="device_model_label">型号</string>
+    <string name="device_firmware_label">固件</string>
+    <string name="device_serial_label">序列号</string>
+    <string name="settings_refresh_title">自动刷新间隔</string>
+    <string name="bind_idle_hint">将耳机放入充电盒并保持开盖，放在手机附近后点击下方按钮开始扫描。</string>
 </resources>

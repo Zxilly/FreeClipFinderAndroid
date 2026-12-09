@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -34,29 +35,46 @@ import dev.zxilly.freeclipfinder.ui.login.LoginViewModel
 import dev.zxilly.freeclipfinder.ui.settings.SettingsScreen
 import dev.zxilly.freeclipfinder.ui.settings.SettingsViewModel
 import dev.zxilly.freeclipfinder.ui.theme.LocalReducedMotion
+
 @Composable
 fun MainNavigation(session: FinderSession, login: LoginViewModel, devices: DevicesViewModel, bind: BindViewModel, settings: SettingsViewModel) {
     val ui by session.state.collectAsStateWithLifecycle()
-    val backStack = rememberNavBackStack(Login)
-    val reduced = LocalReducedMotion.current
-    val motion = MaterialTheme.motionScheme
-    LaunchedEffect(ui.signedIn) {
-        val known = ui.signedIn ?: return@LaunchedEffect
-        val root = if (known) Devices else Login
-        if (backStack.firstOrNull() != root) {
-            backStack.clear()
-            backStack.add(root)
-        }
-    }
-    if (ui.signedIn == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { FinderLoading(stringResource(R.string.loading), 48.dp) }
+    val signedIn = ui.signedIn
+    if (signedIn == null) {
+        SplashLoading()
         return
     }
-    if (backStack.isEmpty()) return
-    val back: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
-    val openSettings: () -> Unit = { backStack.add(Settings) }
+    MainNavHost(signedIn, login, devices, bind, settings)
+}
 
-    Box(Modifier.fillMaxSize()) {
+@Composable
+private fun MainNavHost(
+    signedIn: Boolean,
+    login: LoginViewModel,
+    devices: DevicesViewModel,
+    bind: BindViewModel,
+    settings: SettingsViewModel
+) {
+    val expectedRoot = if (signedIn) Devices else Login
+    val backStack = rememberNavBackStack(expectedRoot)
+    val reduced = LocalReducedMotion.current
+    val motion = MaterialTheme.motionScheme
+    LaunchedEffect(expectedRoot) {
+        if (backStack.firstOrNull() != expectedRoot) {
+            backStack.clear()
+            backStack.add(expectedRoot)
+        }
+    }
+    if (backStack.firstOrNull() != expectedRoot) {
+        SplashLoading()
+        return
+    }
+    val back: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
+    val openSettings: () -> Unit = {
+        if (backStack.lastOrNull() != Settings) backStack.add(Settings)
+    }
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         NavDisplay(
             backStack = backStack,
             onBack = back,
@@ -90,5 +108,15 @@ fun MainNavigation(session: FinderSession, login: LoginViewModel, devices: Devic
                 entry<Settings> { SettingsScreen(settings, back) }
             }
         )
+    }
+}
+
+@Composable
+private fun SplashLoading() {
+    Box(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
+        contentAlignment = Alignment.Center
+    ) {
+        FinderLoading(stringResource(R.string.loading), 48.dp)
     }
 }

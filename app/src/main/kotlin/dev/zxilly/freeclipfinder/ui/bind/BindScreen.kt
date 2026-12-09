@@ -27,13 +27,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -55,6 +59,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -141,11 +146,24 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
             model.dismissResult()
         }
     }
-    Page(stringResource(BleStrings.string.bind_title), back, action = {
-        Text(stringResource(R.string.bind_step, step), Modifier.padding(end = 12.dp), style = MaterialTheme.typography.labelSmall)
-    }) { padding ->
+    Page(
+        stringResource(BleStrings.string.bind_title),
+        back,
+        action = {
+            StatusPill(
+                label = stringResource(R.string.bind_step, step),
+                background = colors.surfaceContainerHigh,
+                foreground = colors.onSurfaceVariant,
+                modifier = Modifier.padding(end = 16.dp)
+            )
+        }
+    ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             ScanHeader(step, scanning, running)
@@ -179,12 +197,40 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                                     )
                                 }
                             }
-                            item { FinderFeedback(ui.scan, showLoading = false) }
+                            if (ui.scan is UiState.Error) {
+                                item { FinderFeedback(ui.scan, showLoading = false) }
+                            }
+                            if (ui.earbuds.isEmpty() && ui.scan is UiState.Idle && ui.bonded.isEmpty()) {
+                                item {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            Modifier.size(72.dp).background(colors.surfaceContainerHigh, AcousticCircle),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            FinderIcon(R.drawable.finder_earbuds, modifier = Modifier.size(32.dp), tint = colors.primary)
+                                        }
+                                        Text(
+                                            stringResource(R.string.bind_idle_hint),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurfaceVariant,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
                             if (ui.earbuds.isEmpty() && ui.scan is UiState.Data) {
                                 item {
                                     Panel {
-                                        Text(stringResource(R.string.bind_empty))
-                                        Text(stringResource(R.string.bind_empty_help))
+                                        Text(stringResource(R.string.bind_empty), style = MaterialTheme.typography.titleSmallEmphasized)
+                                        Text(
+                                            stringResource(R.string.bind_empty_help),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
@@ -202,28 +248,42 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                         }
                         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Panel {
-                                Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                                     if (running && !reduced) CircularWavyProgressIndicator(Modifier.size(96.dp))
                                     Box(Modifier.size(68.dp).background(colors.primaryContainer, AcousticCircle), contentAlignment = Alignment.Center) {
                                         FinderIcon(R.drawable.finder_bluetooth, modifier = Modifier.size(30.dp), tint = colors.onPrimaryContainer)
                                     }
                                 }
-                                for (value in BindingStep.entries) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                                    ) {
-                                        if (value.ordinal < activeStep.ordinal) FinderIcon(R.drawable.finder_check, tint = colors.tertiary)
-                                        Text(
-                                            stringResource(stepLabel(value)),
-                                            style = if (value == activeStep) {
-                                                MaterialTheme.typography.titleSmallEmphasized
-                                            } else {
-                                                MaterialTheme.typography.bodyMedium
-                                            },
-                                            color = if (value == activeStep) colors.primary else colors.onSurfaceVariant
-                                        )
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    for (value in BindingStep.entries) {
+                                        val completed = value.ordinal < activeStep.ordinal
+                                        val active = value == activeStep
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                                        ) {
+                                            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                                when {
+                                                    completed -> FinderIcon(R.drawable.finder_check, modifier = Modifier.size(20.dp), tint = colors.tertiary)
+
+                                                    active -> Box(Modifier.size(10.dp).background(colors.primary, CircleShape))
+
+                                                    else -> Box(
+                                                        Modifier.size(8.dp).border(1.5.dp, colors.outlineVariant, CircleShape)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                stringResource(stepLabel(value)),
+                                                style = if (active) MaterialTheme.typography.titleSmallEmphasized else MaterialTheme.typography.bodyMedium,
+                                                color = when {
+                                                    active -> colors.primary
+                                                    completed -> colors.onSurface
+                                                    else -> colors.onSurfaceVariant
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -236,26 +296,43 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
 
                     3 -> if (current is BindingState.Complete) {
                         Panel(color = colors.tertiaryContainer) {
-                            FinderIcon(R.drawable.finder_check, tint = colors.onTertiaryContainer)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                FinderIcon(R.drawable.finder_check, tint = colors.onTertiaryContainer)
+                                Text(
+                                    stringResource(R.string.bind_success, current.name),
+                                    style = MaterialTheme.typography.titleLargeEmphasized,
+                                    color = colors.onTertiaryContainer,
+                                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                                )
+                            }
                             Text(
-                                stringResource(R.string.bind_success, current.name),
-                                style = MaterialTheme.typography.headlineMediumEmphasized,
-                                color = colors.onTertiaryContainer,
-                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                                stringResource(R.string.devices_sync_wait),
+                                color = colors.onTertiaryContainer.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.bodyMedium
                             )
-                            Text(stringResource(R.string.devices_sync_wait), color = colors.onTertiaryContainer, style = MaterialTheme.typography.bodyMedium)
                             PendingBatteryTriad()
                         }
                     }
                 }
             }
             when (current) {
-                is BindingState.Complete -> FinderButton(stringResource(R.string.bind_finish_devices), {
-                    model.dismissResult()
-                    back()
-                }, Modifier.fillMaxWidth())
+                is BindingState.Complete -> FinderButton(
+                    stringResource(R.string.bind_finish_devices),
+                    {
+                        model.dismissResult()
+                        back()
+                    },
+                    Modifier.fillMaxWidth(),
+                    height = 52.dp
+                )
 
-                is BindingState.Running -> OutlinedButton(model::cancelBinding, Modifier.fillMaxWidth()) { Text(stringResource(R.string.bind_cancel_connection)) }
+                is BindingState.Running -> OutlinedButton(
+                    onClick = model::cancelBinding,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    shape = CircleShape
+                ) {
+                    Text(stringResource(R.string.bind_cancel_connection), style = MaterialTheme.typography.labelLargeEmphasized)
+                }
 
                 is BindingState.Failed -> FinderButton(
                     stringResource(if (selected == null) R.string.bind_scan_retry else R.string.bind_retry),
@@ -265,7 +342,8 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                             scan()
                         }
                     },
-                    Modifier.fillMaxWidth()
+                    Modifier.fillMaxWidth(),
+                    height = 52.dp
                 )
 
                 BindingState.Idle -> FinderButton(
@@ -273,7 +351,8 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                     ::scan,
                     Modifier.fillMaxWidth(),
                     enabled = !scanning,
-                    busyLabel = stringResource(R.string.bind_scanning).takeIf { scanning }
+                    busyLabel = stringResource(R.string.bind_scanning).takeIf { scanning },
+                    height = 52.dp
                 )
             }
         }
@@ -300,10 +379,10 @@ private fun ScanHeader(step: Int, scanning: Boolean, connecting: Boolean) {
     val tint = if (step == 3) colors.onTertiaryContainer else colors.onSurface
     val glow = if (active) Modifier.acousticGlow(160.dp, colors.primary.copy(alpha = 0.12f), colors.tertiary.copy(alpha = 0.08f)) else Modifier
     Panel(color = if (step == 3) colors.tertiaryContainer else colors.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().then(glow), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().then(glow), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (active) Box(Modifier.fillMaxWidth().height(2.dp).background(Brush.horizontalGradient(listOf(colors.primary, colors.tertiary))))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(46.dp).background(colors.primaryContainer, AcousticCircle), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).background(colors.primaryContainer, AcousticCircle), contentAlignment = Alignment.Center) {
                     FinderIcon(R.drawable.finder_bluetooth, tint = colors.onPrimaryContainer)
                 }
                 Text(
@@ -345,27 +424,36 @@ private fun BondedAudioPanel(
 ) {
     val scheme = MaterialTheme.colorScheme
     Panel(color = scheme.surfaceContainerHigh) {
-        Text("已连接蓝牙耳机（SPP 离线查找）", style = MaterialTheme.typography.titleSmallEmphasized)
         Text(
-            "通过经典蓝牙 SPP 读取耳机离线查找状态、开关与真实 Find Network MAC。",
+            stringResource(R.string.bind_spp_title),
+            style = MaterialTheme.typography.titleSmallEmphasized,
+            color = scheme.primary
+        )
+        Text(
+            stringResource(R.string.bind_spp_desc),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant
         )
         FinderFeedback(sppStatus, showLoading = true)
-        for (device in devices) {
+        devices.forEachIndexed { index, device ->
+            if (index > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
             val current = snapshot?.takeIf { it.btMac == device.address }
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(device.name, style = MaterialTheme.typography.titleSmall)
-                    val masked = device.address.split(':').mapIndexed { idx, p -> if (idx in 2..3) "**" else p }.joinToString(":")
-                    Text(masked, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        device.name,
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(maskMac(device.address), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
                 FinderButton(
-                    label = if (current == null) "读取状态" else "刷新",
+                    label = stringResource(if (current == null) R.string.bind_spp_inspect else R.string.refresh),
                     onClick = { onInspect(device) },
                     tonal = true,
                     enabled = sppStatus !is UiState.Loading,
@@ -375,46 +463,66 @@ private fun BondedAudioPanel(
             if (current != null) {
                 val info = current.info
                 val fnMac = info.findNetworkMac
-                val readyText = when {
-                    info.isReady -> "已就绪 (ready=0)"
-                    info.readyStatus >= 0 -> "未就绪 (ready=${info.readyStatus}，请将双耳放入充电盒并开盖)"
-                    else -> "未知"
-                }
-                val activeText = "左耳:${if (info.leftActivated) "已激活" else "未激活"} · " +
-                    "右耳:${if (info.rightActivated) "已激活" else "未激活"} · " +
-                    "盒:${if (info.boxActivated) "已激活" else "未激活"}"
                 val sw = current.switchState
-                val switchText = if (sw == null) {
-                    "开关: 未返回"
-                } else {
-                    "开关: 左=${if (sw.leftEnabled) "开" else "关"} 右=${if (sw.rightEnabled) "开" else "关"} 盒=${if (sw.boxEnabled) "开" else "关"}"
-                }
-                Text("FindNetwork MAC: ${fnMac.ifBlank { "无" }}", style = MaterialTheme.typography.bodySmall)
-                Text("就绪: $readyText", style = MaterialTheme.typography.bodySmall)
-                Text(activeText, style = MaterialTheme.typography.bodySmall)
-                Text(switchText, style = MaterialTheme.typography.bodySmall)
-                if (info.boxVersion.isNotBlank()) {
-                    Text("充电盒版本: ${info.boxVersion}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.35f))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetaRow(stringResource(R.string.bind_spp_ready_label)) {
+                        StatusPill(
+                            label = stringResource(if (info.isReady) R.string.bind_spp_ready_ok else R.string.bind_spp_ready_wait),
+                            background = if (info.isReady) scheme.tertiaryContainer else scheme.errorContainer,
+                            foreground = if (info.isReady) scheme.onTertiaryContainer else scheme.onErrorContainer
+                        )
+                    }
+                    MetaRow(stringResource(R.string.bind_spp_mac_label)) {
+                        Text(
+                            fnMac.ifBlank { stringResource(R.string.unknown) },
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurface
+                        )
+                    }
+                    MetaRow(stringResource(R.string.bind_spp_activation_label)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PartChip(stringResource(R.string.battery_left), info.leftActivated)
+                            PartChip(stringResource(R.string.battery_right), info.rightActivated)
+                            PartChip(stringResource(R.string.battery_case), info.boxActivated)
+                        }
+                    }
+                    if (sw != null) {
+                        MetaRow(stringResource(R.string.bind_spp_switch_label)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PartChip(stringResource(R.string.battery_left), sw.leftEnabled)
+                                PartChip(stringResource(R.string.battery_right), sw.rightEnabled)
+                                PartChip(stringResource(R.string.battery_case), sw.boxEnabled)
+                            }
+                        }
+                    }
+                    if (info.boxVersion.isNotBlank()) {
+                        MetaRow(stringResource(R.string.bind_spp_firmware_label)) {
+                            Text(info.boxVersion, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        }
+                    }
                 }
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (sw != null && !sw.anyEnabled) {
-                        OutlinedButton(
+                        FinderButton(
+                            label = stringResource(R.string.bind_spp_enable_switch),
                             onClick = { onEnableSwitch(device) },
+                            modifier = Modifier.weight(1f),
                             enabled = sppStatus !is UiState.Loading,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("开启离线开关")
-                        }
+                            tonal = true,
+                            height = 44.dp
+                        )
                     }
                     FinderButton(
-                        label = "激活远程定位",
+                        label = stringResource(R.string.bind_spp_activate),
                         onClick = { onActivate(fnMac.ifBlank { device.address }, device.name) },
-                        enabled = fnMac.isNotBlank() && sppStatus !is UiState.Loading,
                         modifier = Modifier.weight(1f),
-                        height = 40.dp
+                        enabled = fnMac.isNotBlank() && sppStatus !is UiState.Loading,
+                        height = 44.dp
                     )
                 }
             }
@@ -423,21 +531,66 @@ private fun BondedAudioPanel(
 }
 
 @Composable
+private fun MetaRow(label: String, trailing: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        trailing()
+    }
+}
+
+@Composable
+private fun PartChip(label: String, active: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    StatusPill(
+        label = label,
+        background = if (active) scheme.tertiaryContainer else scheme.surfaceContainerHighest,
+        foreground = if (active) scheme.onTertiaryContainer else scheme.onSurfaceVariant
+    )
+}
+
+@Composable
 private fun ScanResult(earbud: Earbud, first: Boolean, connect: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val border = if (first) Modifier.border(1.dp, scheme.tertiary.copy(alpha = 0.45f), MaterialTheme.shapes.large) else Modifier
     Panel(border, if (first) scheme.surfaceContainerHigh else scheme.surfaceContainerLow) {
-        Text(earbud.name, style = MaterialTheme.typography.titleMediumEmphasized)
-        val masked = earbud.address.split(':').mapIndexed { index, part -> if (index in 2..3) "**" else part }.joinToString(":")
-        Text(masked, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-        if (first) StatusPill(stringResource(R.string.bind_nearest), scheme.tertiaryContainer, scheme.onTertiaryContainer)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FinderIcon(R.drawable.finder_signal, tint = scheme.secondary)
-            Text(stringResource(R.string.bind_rssi, earbud.rssi), Modifier.weight(1f), style = MaterialTheme.typography.labelMediumEmphasized)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                earbud.name,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (first) {
+                StatusPill(stringResource(R.string.bind_nearest), scheme.tertiaryContainer, scheme.onTertiaryContainer)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(maskMac(earbud.address), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FinderIcon(R.drawable.finder_signal, modifier = Modifier.size(16.dp), tint = scheme.secondary)
+                    Text(stringResource(R.string.bind_rssi, earbud.rssi), style = MaterialTheme.typography.labelMediumEmphasized)
+                }
+            }
             FinderButton(stringResource(BleStrings.string.bind_connect), connect, tonal = true, height = 40.dp)
         }
     }
 }
+
+private fun maskMac(address: String): String = address.split(':').mapIndexed { index, part -> if (index in 2..3) "**" else part }.joinToString(":")
 
 private fun stepLabel(step: BindingStep): Int = when (step) {
     BindingStep.CONNECT -> BleStrings.string.bind_connect

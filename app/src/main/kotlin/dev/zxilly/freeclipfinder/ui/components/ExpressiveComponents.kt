@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +39,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.zxilly.freeclipfinder.R
@@ -86,7 +88,7 @@ internal fun FinderButton(
                 FinderIcon(it, modifier = Modifier.size(if (height < 48.dp) 18.dp else 20.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Text(label, style = MaterialTheme.typography.labelLargeEmphasized)
+            Text(label, style = MaterialTheme.typography.labelLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
     if (tonal) {
@@ -151,11 +153,12 @@ internal fun <T> FinderChoices(options: List<T>, selected: T, label: @Composable
             onCheckedChange = { onSelect(option) },
             modifier = modifier.heightIn(min = 48.dp),
             shapes = connected,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             colors = FilledTonalToggleButtonDefaults.colors(
                 checkedContainerColor = scheme.primaryContainer,
                 checkedContentColor = scheme.onPrimaryContainer
             )
-        ) { Text(label(option), style = MaterialTheme.typography.labelLargeEmphasized) }
+        ) { Text(label(option), style = MaterialTheme.typography.labelLargeEmphasized, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
     if (vertical) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {

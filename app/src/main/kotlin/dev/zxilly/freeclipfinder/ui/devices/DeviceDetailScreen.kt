@@ -4,6 +4,7 @@ package dev.zxilly.freeclipfinder.ui.devices
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,19 +14,25 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -120,7 +127,10 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
         BoxWithConstraints(Modifier.padding(padding)) {
             val mapHeight = (maxHeight * 0.45f).coerceIn(180.dp, 400.dp)
             val compact = maxHeight < 570.dp
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
                 Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.fillMaxWidth().height(mapHeight), contentAlignment = Alignment.Center) {
                         LocationGrid(position, Modifier.matchParentSize())
@@ -200,13 +210,17 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                             }
                         }
                         if (state.ring != SoundMethod.REMOTE && entry.canStopBell) {
-                            TextButton(onClick = { model.ring(entry, stop = true, near = false) }, enabled = !busy) {
-                                Text(stringResource(R.string.ring_cloud_stop))
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                TextButton(onClick = { model.ring(entry, stop = true, near = false) }, enabled = !busy) {
+                                    Text(stringResource(R.string.ring_cloud_stop))
+                                }
                             }
                         }
                         if (state.ring != SoundMethod.NEARBY && state.keyNames.isNotEmpty()) {
-                            TextButton(onClick = { permission.request { model.ring(entry, stop = true, near = true) } }, enabled = !busy) {
-                                Text(stringResource(R.string.ring_near_stop))
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                TextButton(onClick = { permission.request { model.ring(entry, stop = true, near = true) } }, enabled = !busy) {
+                                    Text(stringResource(R.string.ring_near_stop))
+                                }
                             }
                         }
                     }
@@ -214,16 +228,38 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                     FinderFeedback(state.actions)
                     if (permission.denied) ErrorBanner(stringResource(R.string.permission_ble))
                 }
-                Panel(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Panel(Modifier.padding(horizontal = 16.dp)) {
                     Text(entry.device.displayName, style = MaterialTheme.typography.titleMediumEmphasized)
                     BatteryTriad(entry, result)
-                    if (entry.device.model.isNotBlank()) Text(stringResource(R.string.device_model, entry.device.model))
-                    if (entry.device.firmware.isNotBlank()) Text(stringResource(R.string.device_firmware, entry.device.firmware))
-                    if (entry.device.sn.isNotBlank()) SelectionContainer { Text(stringResource(R.string.device_serial, entry.device.sn)) }
-                    state.keyNames.forEach { (fid, name) ->
-                        OutlinedButton(onClick = { unpair = fid }, enabled = !busy) { Text(stringResource(R.string.unpair_device, name.ifBlank { fid })) }
+                    if (entry.device.model.isNotBlank()) {
+                        DetailInfoRow(stringResource(R.string.device_model_label), entry.device.model)
+                    }
+                    if (entry.device.firmware.isNotBlank()) {
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                        DetailInfoRow(stringResource(R.string.device_firmware_label), entry.device.firmware)
+                    }
+                    if (entry.device.sn.isNotBlank()) {
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                        DetailInfoRow(stringResource(R.string.device_serial_label), entry.device.sn, selectable = true)
+                    }
+                    if (state.keyNames.isNotEmpty()) {
+                        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+                        state.keyNames.entries.forEachIndexed { index, (fid, name) ->
+                            val suffix = if (state.keyNames.size > 1) " #${index + 1} (…${fid.takeLast(4)})" else ""
+                            OutlinedButton(
+                                onClick = { unpair = fid },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                                border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f))
+                            ) {
+                                Text(stringResource(R.string.unpair_device, name.ifBlank { fid } + suffix))
+                            }
+                        }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
             }
         }
         if (confirm) {
@@ -372,3 +408,23 @@ private fun LocationAction(label: Int, compactLabel: Int, largeText: Boolean, on
 }
 
 private fun Point.display() = String.format(Locale.ROOT, "%.6f,%.6f", latitude, longitude)
+
+@Composable
+private fun DetailInfoRow(label: String, value: String, selectable: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            if (selectable) {
+                SelectionContainer {
+                    Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                }
+            } else {
+                Text(value, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}

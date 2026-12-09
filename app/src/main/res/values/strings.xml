@@ -202,4 +202,23 @@
     <string name="key_scan_camera_permission_denied">Camera permission is required to scan QR codes.</string>
     <string name="error_pairing_key_empty">No local pairing keys found to export</string>
     <string name="error_qr_key_format">Invalid or corrupted pairing key QR code</string>
+    <string name="settings_session_active">Signed in</string>
+    <string name="settings_version_label">Version</string>
+    <string name="bind_spp_title">Connected earbuds (SPP check)</string>
+    <string name="bind_spp_desc">Read offline finding readiness, switch state, and Find Network MAC from connected earbuds.</string>
+    <string name="bind_spp_inspect">Inspect</string>
+    <string name="bind_spp_ready_label">Readiness</string>
+    <string name="bind_spp_ready_ok">Ready</string>
+    <string name="bind_spp_ready_wait">Place in open case</string>
+    <string name="bind_spp_mac_label">Find MAC</string>
+    <string name="bind_spp_activation_label">Activation</string>
+    <string name="bind_spp_switch_label">Offline switch</string>
+    <string name="bind_spp_firmware_label">Case firmware</string>
+    <string name="bind_spp_enable_switch">Enable switch</string>
+    <string name="bind_spp_activate">Activate finding</string>
+    <string name="device_model_label">Model</string>
+    <string name="device_firmware_label">Firmware</string>
+    <string name="device_serial_label">Serial</string>
+    <string name="settings_refresh_title">Auto-refresh interval</string>
+    <string name="bind_idle_hint">Keep your earbuds in the open charging case near your phone, then tap below to scan.</string>
 </resources>

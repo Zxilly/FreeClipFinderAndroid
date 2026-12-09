@@ -16,7 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -130,7 +129,10 @@ fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Uni
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
-                    actions = { TextButton(onClick = settings) { Text(stringResource(R.string.settings_title)) } },
+                    actions = {
+                        TextButton(onClick = model::refreshDevices, enabled = !refreshing) { Text(stringResource(R.string.refresh)) }
+                        TextButton(onClick = settings) { Text(stringResource(R.string.settings_title)) }
+                    },
                     scrollBehavior = scroll,
                     colors = TopAppBarDefaults.topAppBarColors(scrolledContainerColor = colors.surface.copy(alpha = 0.90f))
                 )
@@ -163,14 +165,11 @@ fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Uni
         ) {
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                item {
-                    FinderFeedback(ui.list, showLoading = false)
-                    if (ui.devices.isNotEmpty() || ui.list is UiState.Error) {
-                        TextButton(onClick = model::refreshDevices, enabled = !refreshing) { Text(stringResource(R.string.refresh)) }
-                    }
+                if (ui.list is UiState.Error) {
+                    item { FinderFeedback(ui.list, showLoading = false) }
                 }
                 if (ui.devices.isEmpty() && ui.list is UiState.Data) {
                     item { EmptyDevices(bind, model::refreshDevices) }
@@ -254,20 +253,27 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
         border = if (hero) BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.4f)) else null
     ) {
         Column(Modifier.fillMaxWidth().then(glow).clickable(onClick = open).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(42.dp).background(colors.primaryContainer, CircleShape), contentAlignment = Alignment.Center) {
                     FinderIcon(R.drawable.finder_earbuds, tint = colors.onPrimaryContainer)
                 }
-                Column(Modifier.weight(1f)) {
-                    Text(entry.device.displayName, style = MaterialTheme.typography.titleLargeEmphasized)
-                    if (entry.device.model.isNotBlank() && entry.device.model != entry.device.displayName) Text(entry.device.model, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        entry.device.displayName,
+                        style = MaterialTheme.typography.titleMediumEmphasized,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                    if (entry.device.model.isNotBlank() && entry.device.model != entry.device.displayName) {
+                        Text(entry.device.model, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
                 }
+                StatusPill(
+                    stringResource(status),
+                    if (hero) colors.tertiaryContainer else colors.surfaceContainerHighest,
+                    if (hero) colors.onTertiaryContainer else colors.onSurfaceVariant
+                )
             }
-            StatusPill(
-                stringResource(status),
-                if (hero) colors.tertiaryContainer else colors.surfaceContainerHighest,
-                if (hero) colors.onTertiaryContainer else colors.onSurfaceVariant
-            )
             location.positions.firstOrNull()?.time?.let {
                 Text(
                     stringResource(R.string.location_time, DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, locale).format(Date(it))),
@@ -276,8 +282,12 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                 )
             }
             BatteryTriad(entry, location)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FinderButton(stringResource(R.string.devices_controls), open, icon = R.drawable.finder_pin, height = 48.dp)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FinderButton(stringResource(R.string.devices_controls), open, Modifier.weight(1f), icon = R.drawable.finder_pin, height = 48.dp)
                 if (entry.device.canBell || entry.group == DeviceGroup.TAG) {
                     val isNearby = entry.group == DeviceGroup.TAG || !entry.device.canBell
                     var expanded by remember { mutableStateOf(false) }
