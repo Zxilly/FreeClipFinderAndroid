@@ -1,0 +1,39 @@
+package dev.zxilly.freeclipfinder.protocol
+
+import dev.zxilly.freeclipfinder.model.CoordinateSystem
+import dev.zxilly.freeclipfinder.model.Point
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OfflineLocationResolverTest {
+    @Test
+    fun fusesRecentClusterIgnoresStaleAndOutliers() {
+        val now = 1_796_832_000_000L
+        val samples = listOf(
+            // Old report from 2 hours ago (different district) -> must be ignored
+            Coordinates.position(Point(31.1000, 121.3000), CoordinateSystem.WGS84, 15.0, now - 7_200_000L, stale = false),
+            // Recent high-accuracy anchor
+            Coordinates.position(Point(31.2304, 121.4737), CoordinateSystem.WGS84, 12.0, now - 30_000L, stale = false),
+            // Recent nearby lower-accuracy report from second earbud
+            Coordinates.position(Point(31.2306, 121.4739), CoordinateSystem.WGS84, 40.0, now, stale = false),
+            // Recent wild outlier 2 km away -> must be rejected
+            Coordinates.position(Point(31.2500, 121.4900), CoordinateSystem.WGS84, 150.0, now - 10_000L, stale = false)
+        )
+
+        val fused = OfflineLocationResolver.fuseCurrentPosition(samples)
+        assertNotNull(fused)
+        assertEquals(now, fused!!.time)
+        assertEquals(12.0, fused.accuracy!!, 0.01)
+        // Strongly pulled toward the 12m-accuracy point rather than the 40m or 2km outlier
+        assertTrue(fused.wgs84.latitude in 31.23039..31.23045)
+        assertTrue(fused.wgs84.longitude in 121.47369..121.47375)
+    }
+
+    @Test
+    fun returnsNullForEmptySamples() {
+        assertNull(OfflineLocationResolver.fuseCurrentPosition(emptyList()))
+    }
+}

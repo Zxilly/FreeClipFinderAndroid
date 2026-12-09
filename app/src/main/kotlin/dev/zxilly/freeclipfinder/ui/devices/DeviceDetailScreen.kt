@@ -30,10 +30,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.HorizontalFloatingToolbar
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -47,9 +49,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +82,7 @@ import dev.zxilly.freeclipfinder.ui.components.StatusPill
 import dev.zxilly.freeclipfinder.ui.components.rememberRuntimePermissions
 import dev.zxilly.freeclipfinder.ui.theme.LocalFinderColors
 import dev.zxilly.freeclipfinder.ui.theme.LocalUiPreferences
+import dev.zxilly.freeclipfinder.ui.theme.MapApp
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -94,6 +97,7 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
     var unpair by remember(entry?.key) { mutableStateOf<String?>(null) }
     var confirm by remember(entry?.key) { mutableStateOf(false) }
     var near by remember(entry?.key) { mutableStateOf(false) }
+    var recenterToken by remember(entry?.key) { mutableIntStateOf(0) }
     val ringTarget = remember { BringIntoViewRequester() }
     LaunchedEffect(state.ring) { if (state.ring != null) ringTarget.bringIntoView() }
     LaunchedEffect(entry?.key) { if (entry != null) model.loadDetail(entry) }
@@ -125,41 +129,95 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
             else -> null
         }
         BoxWithConstraints(Modifier.padding(padding)) {
-            val mapHeight = (maxHeight * 0.45f).coerceIn(180.dp, 400.dp)
+            val mapHeight = (maxHeight * 0.44f).coerceIn(260.dp, 380.dp)
             val compact = maxHeight < 570.dp
             Column(
-                Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding(),
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Column(Modifier.fillMaxWidth().background(colors.surfaceContainerLow), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.fillMaxWidth().height(mapHeight), contentAlignment = Alignment.Center) {
-                        LocationGrid(position, Modifier.matchParentSize())
-                        if (warning != null) StatusPill(stringResource(warning), palette.warningContainer, palette.onWarningContainer)
-                        if (state.location is UiState.Loading) {
-                            Box(Modifier.align(Alignment.TopEnd).padding(16.dp)) {
-                                FinderLoading(stringResource(R.string.loading), 48.dp, contained = true)
-                            }
+                val mapShape = MaterialTheme.shapes.extraLarge
+                Box(
+                    Modifier
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth()
+                        .height(mapHeight)
+                        .clip(mapShape)
+                        .background(colors.surfaceContainerLow)
+                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.45f), mapShape)
+                ) {
+                    if (position != null) {
+                        EmbeddedLocationMap(
+                            positions = result.positions,
+                            selectedIndex = selectedPosition,
+                            recenterToken = recenterToken,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    } else {
+                        EmptyLocationGrid(Modifier.matchParentSize())
+                    }
+                    if (warning != null) {
+                        StatusPill(
+                            stringResource(warning),
+                            palette.warningContainer,
+                            palette.onWarningContainer,
+                            modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
+                        )
+                    }
+                    if (state.location is UiState.Loading) {
+                        Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
+                            FinderLoading(stringResource(R.string.loading), 44.dp, contained = true)
                         }
-                        Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
-                            LocationToolbar(position, state.location is UiState.Loading) { model.locate(entry) }
+                    } else if (position != null) {
+                        FilledTonalIconButton(
+                            onClick = { recenterToken += 1 },
+                            modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(40.dp),
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = colors.surfaceContainerHigh.copy(alpha = 0.92f),
+                                contentColor = colors.primary
+                            )
+                        ) {
+                            FinderIcon(R.drawable.finder_pin, stringResource(R.string.location_recenter), Modifier.size(20.dp))
                         }
+                    }
+                    Column(
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        LocationToolbar(position, state.location is UiState.Loading) { model.locate(entry) }
                     }
                 }
-                Panel(Modifier.padding(horizontal = 16.dp), colors.surfaceContainerHigh, shape = MaterialTheme.shapes.extraLarge) {
-                    Text(stringResource(R.string.location_title), style = MaterialTheme.typography.headlineSmallEmphasized)
-                    if (result.positions.size > 1) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            result.positions.forEachIndexed { index, _ ->
-                                FilterChip(index == selectedPosition, { selectedPosition = index }, {
-                                    Text(stringResource(R.string.location_position, index + 1))
-                                })
+
+                if (position != null || state.location is UiState.Error) {
+                    Panel(Modifier.padding(horizontal = 16.dp), colors.surfaceContainerHigh, shape = MaterialTheme.shapes.extraLarge) {
+                        Text(
+                            stringResource(R.string.location_title),
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            color = colors.primary
+                        )
+                        if (result.positions.size > 1) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                result.positions.forEachIndexed { index, _ ->
+                                    FilterChip(index == selectedPosition, { selectedPosition = index }, {
+                                        Text(stringResource(R.string.location_position, index + 1))
+                                    })
+                                }
                             }
                         }
+                        position?.let { LocationReadout(it) }
+                        FinderFeedback(state.location, showLoading = false)
                     }
-                    position?.let { LocationReadout(it) }
-                    FinderFeedback(state.location, showLoading = false)
-                    if (supported) {
-                        Text(stringResource(R.string.ring_title), style = MaterialTheme.typography.titleLargeEmphasized)
+                }
+
+                if (supported) {
+                    Panel(Modifier.padding(horizontal = 16.dp), colors.surfaceContainerHigh, shape = MaterialTheme.shapes.extraLarge) {
+                        Text(
+                            stringResource(R.string.ring_title),
+                            style = MaterialTheme.typography.titleSmallEmphasized,
+                            color = colors.primary
+                        )
                         if (entry.device.canBell && state.keyNames.isNotEmpty() && !ringing) {
                             FinderChoices(SoundMethod.entries, method, {
                                 stringResource(if (it == SoundMethod.REMOTE) R.string.ring_remote_mode else R.string.ring_nearby_mode)
@@ -223,11 +281,17 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                                 }
                             }
                         }
+                        FinderFeedback(state.keyStatus, showLoading = false)
+                        FinderFeedback(state.actions)
+                        if (permission.denied) ErrorBanner(stringResource(R.string.permission_ble))
                     }
-                    FinderFeedback(state.keyStatus, showLoading = false)
-                    FinderFeedback(state.actions)
-                    if (permission.denied) ErrorBanner(stringResource(R.string.permission_ble))
+                } else if (state.keyStatus is UiState.Error || state.actions is UiState.Error) {
+                    Panel(Modifier.padding(horizontal = 16.dp)) {
+                        FinderFeedback(state.keyStatus, showLoading = false)
+                        FinderFeedback(state.actions)
+                    }
                 }
+
                 Panel(Modifier.padding(horizontal = 16.dp)) {
                     Text(entry.device.displayName, style = MaterialTheme.typography.titleMediumEmphasized)
                     BatteryTriad(entry, result)
@@ -303,45 +367,55 @@ internal fun RingConfirmation(dismiss: () -> Unit, ring: () -> Unit) {
 }
 
 @Composable
-private fun LocationGrid(position: Position?, modifier: Modifier) {
+private fun EmptyLocationGrid(modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    Canvas(modifier) {
-        val gap = 24.dp.toPx()
-        for (i in 0..(size.width / gap).toInt()) {
-            val x = i * gap
-            drawLine(colors.outlineVariant.copy(alpha = 0.48f), Offset(x, 0f), Offset(x, size.height))
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Canvas(Modifier.matchParentSize()) {
+            val gap = 24.dp.toPx()
+            for (i in 0..(size.width / gap).toInt()) {
+                val x = i * gap
+                drawLine(colors.outlineVariant.copy(alpha = 0.35f), Offset(x, 0f), Offset(x, size.height))
+            }
+            for (i in 0..(size.height / gap).toInt()) {
+                val y = i * gap
+                drawLine(colors.outlineVariant.copy(alpha = 0.35f), Offset(0f, y), Offset(size.width, y))
+            }
         }
-        for (i in 0..(size.height / gap).toInt()) {
-            val y = i * gap
-            drawLine(colors.outlineVariant.copy(alpha = 0.48f), Offset(0f, y), Offset(size.width, y))
-        }
-        if (position != null) {
-            val radius = (position.accuracy ?: 24.0).toFloat().coerceIn(20f, 64f).dp.toPx()
-            drawCircle(colors.primary.copy(alpha = 0.12f), radius)
-            drawCircle(colors.primary, radius, style = Stroke(1.dp.toPx()))
+        Box(
+            Modifier.size(56.dp).background(colors.surfaceContainerHigh, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            FinderIcon(R.drawable.finder_pin, modifier = Modifier.size(26.dp), tint = colors.onSurfaceVariant)
         }
     }
-    if (position != null) FinderIcon(R.drawable.finder_pin, modifier = Modifier.size(30.dp), tint = colors.primary)
 }
 
 @Composable
 private fun LocationReadout(position: Position) {
-    val wgs = position.wgs84.display()
+    val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
-    SelectionContainer { Text(stringResource(R.string.location_wgs, wgs), style = MaterialTheme.typography.titleMediumEmphasized.copy(fontFeatureSettings = "tnum")) }
-    Text(
-        stringResource(
-            R.string.location_source,
-            when (position.system) {
-                CoordinateSystem.WGS84 -> "WGS-84"
-                CoordinateSystem.GCJ02 -> "GCJ-02"
-                CoordinateSystem.BD09 -> "BD-09"
-            }
-        ),
-        style = MaterialTheme.typography.bodySmall
-    )
-    position.accuracy?.let { Text(stringResource(R.string.location_accuracy, it), style = MaterialTheme.typography.bodySmall) }
-    position.time?.let { Text(stringResource(R.string.location_time, DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, locale).format(Date(it))), style = MaterialTheme.typography.bodySmall) }
+    val sourceText = when (position.system) {
+        CoordinateSystem.WGS84 -> "WGS-84"
+        CoordinateSystem.GCJ02 -> "GCJ-02"
+        CoordinateSystem.BD09 -> "BD-09"
+    }
+    DetailInfoRow(stringResource(R.string.location_wgs_label), position.wgs84.display(), selectable = true)
+    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+    DetailInfoRow(stringResource(R.string.location_source_label), sourceText)
+    position.accuracy?.let { accuracy ->
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+        DetailInfoRow(
+            stringResource(R.string.location_accuracy_label),
+            stringResource(R.string.location_accuracy_value, accuracy)
+        )
+    }
+    position.time?.let { time ->
+        HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.4f))
+        DetailInfoRow(
+            stringResource(R.string.location_time_label),
+            DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM, locale).format(Date(time))
+        )
+    }
 }
 
 @Suppress("DEPRECATION")
@@ -361,7 +435,7 @@ private fun LocationToolbar(position: Position?, loading: Boolean, refresh: () -
             LocationAction(R.string.location_refresh, R.string.refresh, largeText, refresh, !loading)
             if (position != null) {
                 LocationAction(R.string.location_map, R.string.location_map_short, largeText, {
-                    val coordinates = if (maps == dev.zxilly.freeclipfinder.ui.theme.MapApp.GOOGLE) position.wgs84 else position.gcj02
+                    val coordinates = if (maps == MapApp.GOOGLE) position.wgs84 else position.gcj02
                     val geo = ("geo:" + coordinates.display()).toUri()
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW, geo).setPackage(maps.packageName))

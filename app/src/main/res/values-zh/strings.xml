@@ -221,4 +221,10 @@
     <string name="settings_refresh_title">自动刷新间隔</string>
     <string name="bind_idle_hint">将耳机放入充电盒并保持开盖，放在手机附近后点击下方按钮开始扫描。</string>
     <string name="device_unpaired_key">未配对密钥</string>
+    <string name="location_recenter">回到设备位置</string>
+    <string name="location_wgs_label">坐标 (WGS-84)</string>
+    <string name="location_source_label">原始坐标系</string>
+    <string name="location_accuracy_label">定位精度</string>
+    <string name="location_accuracy_value">±%1$.0f 米</string>
+    <string name="location_time_label">定位时间</string>
 </resources>

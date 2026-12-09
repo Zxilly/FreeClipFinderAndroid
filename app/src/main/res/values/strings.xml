@@ -222,4 +222,10 @@
     <string name="settings_refresh_title">Auto-refresh interval</string>
     <string name="bind_idle_hint">Keep your earbuds in the open charging case near your phone, then tap below to scan.</string>
     <string name="device_unpaired_key">Key needed</string>
+    <string name="location_recenter">Recenter map</string>
+    <string name="location_wgs_label">WGS-84</string>
+    <string name="location_source_label">Source datum</string>
+    <string name="location_accuracy_label">Accuracy</string>
+    <string name="location_accuracy_value">±%1$.0f m</string>
+    <string name="location_time_label">Updated</string>
 </resources>
