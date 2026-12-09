@@ -309,6 +309,9 @@ class NetworkContractTest {
             server.respond(
                 """{"retCode":"0","data":{"devList":[{"sn":"sn-1","prodId":"FreeClip2","firmwareVersion":"5.0.0.1","devBasicInfo":{"sn":"sn-1","tagName":"My FreeClip 2","batteryLevel":"88","deviceType":"2"}}],"relationList":[{"deviceSn":"sn-1","deviceFid":"fid-1"}]}}"""
             )
+            server.respond(
+                """{"retCode":"0","data":{"devList":[{"sn":"fid-box","prodId":"ZAAS","bindTime":1700000000456},{"sn":"fid-left","prodId":"ZAAS","bindTime":1700000000456},{"sn":"fid-right","prodId":"ZAAS","bindTime":1700000000456}],"relationList":[]}}"""
+            )
             server.respond("""{"retCode":"0","data":[]}""")
             val serverKey = network.keys("0")
             assertEquals("10", serverKey.version)
@@ -331,6 +334,9 @@ class NetworkContractTest {
             assertEquals("sn-1", userDevices.single().device.sn)
             assertEquals("My FreeClip 2", userDevices.single().device.name)
             assertEquals(88, userDevices.single().device.locateResult.battery)
+            val compositeDevices = network.userDevices()
+            assertEquals(1, compositeDevices.size)
+            assertEquals("HUAWEI FreeClip 2", compositeDevices.single().device.name)
             network.serialNumbers()
 
             val end = """{"sessionId":"session","bindTime":1700000000123,"event":0}"""
@@ -345,7 +351,13 @@ class NetworkContractTest {
                 "devicesync/user/snlist" to "{}"
             )
             for ((route, body) in expected) {
-                repeat(if (route == "tag/pairing/end") 4 else 1) { call ->
+                repeat(
+                    when (route) {
+                        "tag/pairing/end" -> 4
+                        "tag/user/devlist" -> 2
+                        else -> 1
+                    }
+                ) { call ->
                     val request = server.request()
                     assertEquals("/nearby/findnetwork/v1/$route", request.target)
                     val expectedBody = if (route == "tag/pairing/end" && call >= 2) {

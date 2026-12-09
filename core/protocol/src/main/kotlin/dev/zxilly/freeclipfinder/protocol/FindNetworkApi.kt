@@ -191,15 +191,21 @@ class FindNetworkApi(
             val primarySn = relation?.text("deviceSn")?.takeIf(String::isNotBlank) ?: rawSn
             val id = relation?.text("deviceFid")?.takeIf(String::isNotBlank) ?: primarySn
             val model = dev.text("prodId")?.takeIf(String::isNotBlank) ?: basic?.text("productId").orEmpty()
+            val bindTime = dev.text("bindTime")?.toLongOrNull()?.takeIf { it > 0L }
+            val groupKey = when {
+                relation != null -> primarySn
+                bindTime != null && model.isNotBlank() -> "$model:$bindTime"
+                else -> primarySn
+            }
             val name = basic?.text("tagName")?.takeIf(String::isNotBlank)
                 ?: basic?.text("deviceName")?.takeIf(String::isNotBlank)
                 ?: friendlyModelName(model)
             val firmware = dev.text("firmwareVersion")?.takeIf(String::isNotBlank) ?: basic?.text("firmwareVersion").orEmpty()
             val battery = basic?.text("batteryLevel")?.toIntOrNull()?.takeIf { it in 0..100 }
             val deviceType = basic?.text("deviceType").orEmpty()
-            val existing = grouped[primarySn]
-            if (existing == null || rawSn == primarySn) {
-                grouped[primarySn] = DeviceEntry(
+            val existing = grouped[groupKey]
+            if (existing == null || (relation != null && rawSn == primarySn)) {
+                grouped[groupKey] = DeviceEntry(
                     Device(
                         id = id,
                         name = name.ifBlank { existing?.device?.name.orEmpty() },
