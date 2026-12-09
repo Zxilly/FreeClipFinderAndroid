@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.zxilly.freeclipfinder.R
+import dev.zxilly.freeclipfinder.ble.GattClient
 import dev.zxilly.freeclipfinder.ble.R as BleStrings
 import dev.zxilly.freeclipfinder.model.Battery
 import dev.zxilly.freeclipfinder.model.DeviceEntry
@@ -72,6 +73,7 @@ import dev.zxilly.freeclipfinder.ui.components.FinderFeedback
 import dev.zxilly.freeclipfinder.ui.components.FinderIcon
 import dev.zxilly.freeclipfinder.ui.components.FinderLoading
 import dev.zxilly.freeclipfinder.ui.components.StatusPill
+import dev.zxilly.freeclipfinder.ui.components.rememberRuntimePermissions
 import dev.zxilly.freeclipfinder.ui.theme.AcousticArch
 import dev.zxilly.freeclipfinder.ui.theme.LocalFinderColors
 import dev.zxilly.freeclipfinder.ui.theme.LocalReducedMotion
@@ -87,10 +89,19 @@ fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Uni
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
     val preferences = LocalUiPreferences.current
+    val permission = rememberRuntimePermissions(remember { GattClient.permissions() })
     var confirm by remember { mutableStateOf<DeviceEntry?>(null) }
     fun ring(entry: DeviceEntry) {
-        model.ring(entry, stop = false, near = false)
-        detail(entry)
+        val near = entry.group == DeviceGroup.TAG || !entry.device.canBell
+        if (near) {
+            permission.request {
+                model.ring(entry, stop = false, near = true)
+                detail(entry)
+            }
+        } else {
+            model.ring(entry, stop = false, near = false)
+            detail(entry)
+        }
     }
     val onRing: (DeviceEntry) -> Unit = { if (preferences.confirmRing) confirm = it else ring(it) }
     val featured = ui.devices.firstOrNull { entry ->
@@ -267,16 +278,17 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
             BatteryTriad(entry, location)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FinderButton(stringResource(R.string.devices_controls), open, icon = R.drawable.finder_pin, height = 48.dp)
-                if (entry.device.canBell) {
+                if (entry.device.canBell || entry.group == DeviceGroup.TAG) {
+                    val isNearby = entry.group == DeviceGroup.TAG || !entry.device.canBell
                     var expanded by remember { mutableStateOf(false) }
                     Box {
-                        val remote = stringResource(R.string.ring_cloud)
+                        val ringLabel = stringResource(if (isNearby) R.string.ring_near else R.string.ring_cloud)
                         SplitButtonLayout(
                             leadingButton = {
                                 SplitButtonDefaults.TonalLeadingButton(
                                     onClick = ring,
-                                    enabled = state.cooldown == 0 && state.actions !is UiState.Loading,
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = remote }
+                                    enabled = (isNearby || state.cooldown == 0) && state.actions !is UiState.Loading,
+                                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = ringLabel }
                                 ) {
                                     Text(stringResource(R.string.ring_quick))
                                 }
@@ -293,12 +305,12 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                         )
                         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
                             DropdownMenuItem(
-                                { Text(stringResource(R.string.ring_cloud)) },
+                                { Text(ringLabel) },
                                 {
                                     expanded = false
                                     ring()
                                 },
-                                enabled = state.cooldown == 0 && state.actions !is UiState.Loading
+                                enabled = (isNearby || state.cooldown == 0) && state.actions !is UiState.Loading
                             )
                             DropdownMenuItem({ Text(stringResource(R.string.devices_controls)) }, {
                                 expanded = false

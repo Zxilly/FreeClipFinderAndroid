@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,8 +61,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.zxilly.freeclipfinder.R
 import dev.zxilly.freeclipfinder.ble.BindingState
 import dev.zxilly.freeclipfinder.ble.BindingStep
+import dev.zxilly.freeclipfinder.ble.BondedAudioDevice
 import dev.zxilly.freeclipfinder.ble.Earbud
 import dev.zxilly.freeclipfinder.ble.GattClient
+import dev.zxilly.freeclipfinder.ble.OfflineFindSnapshot
 import dev.zxilly.freeclipfinder.ble.R as BleStrings
 import dev.zxilly.freeclipfinder.model.UiState
 import dev.zxilly.freeclipfinder.model.asProtocol
@@ -129,6 +132,9 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
     }
     val running = current is BindingState.Running
     val scanning = ui.scan is UiState.Loading
+    LaunchedEffect(Unit) {
+        model.refreshBonded()
+    }
     DisposableEffect(Unit) {
         onDispose {
             model.stopScan()
@@ -161,6 +167,18 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                         if (permission.denied || bluetoothOff) {
                             item { ErrorBanner(stringResource(if (bluetoothOff) R.string.bind_bluetooth_off else R.string.permission_ble)) }
                         } else {
+                            if (ui.bonded.isNotEmpty()) {
+                                item {
+                                    BondedAudioPanel(
+                                        devices = ui.bonded,
+                                        snapshot = ui.snapshot,
+                                        sppStatus = ui.sppStatus,
+                                        onInspect = { dev -> permission.request { model.inspectBonded(dev) } },
+                                        onEnableSwitch = { dev -> permission.request { model.enableOfflineSwitch(dev) } },
+                                        onActivate = { mac, name -> connect(Earbud(mac, name, 0)) }
+                                    )
+                                }
+                            }
                             item { FinderFeedback(ui.scan, showLoading = false) }
                             if (ui.earbuds.isEmpty() && ui.scan is UiState.Data) {
                                 item {
@@ -312,6 +330,94 @@ private fun ScanHeader(step: Int, scanning: Boolean, connecting: Boolean) {
                 amplitude = { amplitude.coerceIn(0f, 1f) },
                 waveSpeed = if (active && !reduced) 16.dp else 0.dp
             )
+        }
+    }
+}
+
+@Composable
+private fun BondedAudioPanel(
+    devices: List<BondedAudioDevice>,
+    snapshot: OfflineFindSnapshot?,
+    sppStatus: UiState<Unit>,
+    onInspect: (BondedAudioDevice) -> Unit,
+    onEnableSwitch: (BondedAudioDevice) -> Unit,
+    onActivate: (String, String) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Panel(color = scheme.surfaceContainerHigh) {
+        Text("已连接蓝牙耳机（SPP 离线查找）", style = MaterialTheme.typography.titleSmallEmphasized)
+        Text(
+            "通过经典蓝牙 SPP 读取耳机离线查找状态、开关与真实 Find Network MAC。",
+            style = MaterialTheme.typography.bodySmall,
+            color = scheme.onSurfaceVariant
+        )
+        FinderFeedback(sppStatus, showLoading = true)
+        for (device in devices) {
+            val current = snapshot?.takeIf { it.btMac == device.address }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(device.name, style = MaterialTheme.typography.titleSmall)
+                    val masked = device.address.split(':').mapIndexed { idx, p -> if (idx in 2..3) "**" else p }.joinToString(":")
+                    Text(masked, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+                FinderButton(
+                    label = if (current == null) "读取状态" else "刷新",
+                    onClick = { onInspect(device) },
+                    tonal = true,
+                    enabled = sppStatus !is UiState.Loading,
+                    height = 40.dp
+                )
+            }
+            if (current != null) {
+                val info = current.info
+                val fnMac = info.findNetworkMac
+                val readyText = when {
+                    info.isReady -> "已就绪 (ready=0)"
+                    info.readyStatus >= 0 -> "未就绪 (ready=${info.readyStatus}，请将双耳放入充电盒并开盖)"
+                    else -> "未知"
+                }
+                val activeText = "左耳:${if (info.leftActivated) "已激活" else "未激活"} · " +
+                    "右耳:${if (info.rightActivated) "已激活" else "未激活"} · " +
+                    "盒:${if (info.boxActivated) "已激活" else "未激活"}"
+                val sw = current.switchState
+                val switchText = if (sw == null) {
+                    "开关: 未返回"
+                } else {
+                    "开关: 左=${if (sw.leftEnabled) "开" else "关"} 右=${if (sw.rightEnabled) "开" else "关"} 盒=${if (sw.boxEnabled) "开" else "关"}"
+                }
+                Text("FindNetwork MAC: ${fnMac.ifBlank { "无" }}", style = MaterialTheme.typography.bodySmall)
+                Text("就绪: $readyText", style = MaterialTheme.typography.bodySmall)
+                Text(activeText, style = MaterialTheme.typography.bodySmall)
+                Text(switchText, style = MaterialTheme.typography.bodySmall)
+                if (info.boxVersion.isNotBlank()) {
+                    Text("充电盒版本: ${info.boxVersion}", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (sw != null && !sw.anyEnabled) {
+                        OutlinedButton(
+                            onClick = { onEnableSwitch(device) },
+                            enabled = sppStatus !is UiState.Loading,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("开启离线开关")
+                        }
+                    }
+                    FinderButton(
+                        label = "激活远程定位",
+                        onClick = { onActivate(fnMac.ifBlank { device.address }, device.name) },
+                        enabled = fnMac.isNotBlank() && sppStatus !is UiState.Loading,
+                        modifier = Modifier.weight(1f),
+                        height = 40.dp
+                    )
+                }
+            }
         }
     }
 }

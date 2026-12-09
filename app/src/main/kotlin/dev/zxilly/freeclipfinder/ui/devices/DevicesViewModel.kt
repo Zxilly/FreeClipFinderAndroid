@@ -111,11 +111,8 @@ class DevicesViewModel @Inject constructor(
     fun ring(entry: DeviceEntry, stop: Boolean, near: Boolean) = detailAction(entry) {
         if (near) {
             val pairing = repository.pairedKeys(entry)
-            val key = pairing.firstOrNull { it.fid == entry.device.id || it.fid == entry.device.sn }
-                ?: pairing.firstOrNull { it.fid == it.sn }
-                ?: pairing.firstOrNull()
-                ?: throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
-            binding.sound(key, stop)
+            if (pairing.isEmpty()) throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
+            binding.sound(pairing, stop)
         } else {
             try {
                 repository.ring(entry, stop)

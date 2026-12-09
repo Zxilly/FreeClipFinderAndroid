@@ -31,9 +31,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -54,6 +58,17 @@ class BindingController @Inject constructor(
 ) {
     private val mutableState = MutableStateFlow<BindingState>(BindingState.Idle)
     val state = mutableState.asStateFlow()
+    private val soundLock = Mutex()
+    private val soundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeSound: SoundSession? = null
+
+    private class SoundSession(val link: GattClient.Link, val ltk: ByteArray, val timeoutJob: Job) {
+        fun close() {
+            timeoutJob.cancel()
+            runCatching { link.close() }
+            ltk.fill(0)
+        }
+    }
 
     fun start(earbud: Earbud) {
         if (mutableState.value is BindingState.Running) return
@@ -99,26 +114,176 @@ class BindingController @Inject constructor(
         mutableState.value = BindingState.Failed(step, error)
     }
 
-    suspend fun sound(key: PairingKey, stop: Boolean) {
-        command(key, if (stop) BleCommands.STOP_SOUND else BleCommands.START_SOUND)
+    suspend fun sound(keys: List<PairingKey>, stop: Boolean) = soundLock.withLock {
+        if (stop) {
+            val current = activeSound
+            activeSound = null
+            if (current != null) {
+                try {
+                    val payload = BleFrames.encodeTlvs(listOf(Tlv(BleCommands.REQUEST_TLV, byteArrayOf(BleCommands.STOP_SOUND.toByte()))))
+                    withContext(Dispatchers.IO) {
+                        current.link.exchange(BleCommands.STOP_SOUND, payload, current.ltk)
+                    }
+                    return@withLock
+                } catch (_: Exception) {
+                    // Fall back to fresh connection if the long-lived link already dropped.
+                } finally {
+                    current.close()
+                }
+            }
+            command(keys, BleCommands.STOP_SOUND, keepAlive = false)
+        } else {
+            activeSound?.close()
+            activeSound = null
+            val session = command(keys, BleCommands.START_SOUND, keepAlive = true)
+            if (session != null) {
+                activeSound = session
+            }
+        }
     }
 
     suspend fun unpairNearby(key: PairingKey) {
-        withTimeoutOrNull(8_000) { command(key, BleCommands.UNPAIR) }
+        soundLock.withLock {
+            activeSound?.close()
+            activeSound = null
+        }
+        withTimeoutOrNull(8_000) { command(listOf(key), BleCommands.UNPAIR, keepAlive = false) }
             ?: throw ProtocolException("BLE_TIMEOUT", Problem.OFFLINE)
     }
 
-    private suspend fun command(key: PairingKey, command: Int) = withContext(Dispatchers.IO) {
-        gatt.use(key.mac) { link ->
-            val period = PairingCrypto.period(System.currentTimeMillis(), key.pairingTime)
-            val ltk = PairingCrypto().longKey(key.mkTO, key.fid, key.n, key.r, period)
-            try {
-                val payload = BleFrames.encodeTlvs(listOf(Tlv(BleCommands.REQUEST_TLV, byteArrayOf(command.toByte()))))
-                link.exchange(command, payload, ltk)
-            } finally {
-                ltk.fill(0)
+    private suspend fun command(keys: List<PairingKey>, command: Int, keepAlive: Boolean): SoundSession? = withContext(Dispatchers.IO) {
+        val crypto = PairingCrypto()
+        val now = System.currentTimeMillis()
+        val targets = LinkedHashMap<String, Pair<PairingKey, ByteArray>>()
+        val fallback = mutableListOf<Pair<String, ByteArray>>()
+        try {
+            for (key in keys) {
+                val currentPeriod = PairingCrypto.period(now, key.pairingTime)
+                val basePublic = key.keyP
+                val startP = (currentPeriod - 8).coerceAtLeast(1)
+                val endP = currentPeriod + 2
+                val periods = buildList {
+                    add(currentPeriod)
+                    if (1 !in startP..endP) add(1)
+                    for (p in endP downTo startP) if (p != currentPeriod) add(p)
+                }
+                if (basePublic != null && basePublic.size == PairingCrypto.PUBLIC_KEY_224) {
+                    for (p in periods) {
+                        val roll = crypto.shortPeriodRoll(basePublic, key.mkTO, key.fid, key.n, key.r, p)
+                        val mac = PairingCrypto.rotatedMac(roll.publicKeyPrefix)
+                        val ltk = roll.longKey.copyOf()
+                        roll.clear()
+                        targets.putIfAbsent(mac.uppercase(), key to ltk)
+                        if (p == currentPeriod && key.fid == key.sn) {
+                            fallback += mac to ltk.copyOf()
+                        }
+                    }
+                    // Also include daily long-period MACs (used when accessory enters offline/long-period beacon).
+                    val currentLtk = crypto.longKey(key.mkTO, key.fid, key.n, key.r, currentPeriod)
+                    val derived = crypto.deriveOfflineKeys(basePublic, ByteArray(PairingCrypto.PRIVATE_KEY_224) { 1 }, key.mkTO, key.fid, key.n, key.r, key.pairingTime, now)
+                    for (d in derived) {
+                        val mac = PairingCrypto.rotatedMac(hexToBytes(d.firstSixByte))
+                        targets.putIfAbsent(mac.uppercase(), key to currentLtk.copyOf())
+                    }
+                    currentLtk.fill(0)
+                }
+                if (key.mac.isNotBlank()) {
+                    val ltk = crypto.longKey(key.mkTO, key.fid, key.n, key.r, currentPeriod)
+                    targets.putIfAbsent(key.mac.uppercase(), key to ltk)
+                    if (key.fid == key.sn) fallback += key.mac to ltk.copyOf()
+                }
             }
+
+            // Scan BLE briefly (matching FastScanManager) to locate the accessory's active rotated MAC.
+            val matchedSeen = withTimeoutOrNull(4_500) {
+                gatt.scan().firstOrNull { seen -> targets.containsKey(seen.address.uppercase()) }
+            }
+            val matched = matchedSeen?.let { seen ->
+                val hit = targets.getValue(seen.address.uppercase())
+                android.util.Log.i("FinderGatt", "ring scan matched live mac=${seen.address} rssi=${seen.rssi}")
+                seen.address to hit.second
+            } ?: run {
+                android.util.Log.w("FinderGatt", "ring scan missed; targets=${targets.keys.take(12).joinToString()}")
+                null
+            }
+
+            val ordered = buildList {
+                matched?.let { add(it) }
+                for (item in fallback) {
+                    if (none { it.first.equals(item.first, ignoreCase = true) }) add(item)
+                }
+            }
+            val payload = BleFrames.encodeTlvs(listOf(Tlv(BleCommands.REQUEST_TLV, byteArrayOf(command.toByte()))))
+            var lastError: ProtocolException? = null
+            for ((address, primaryLtk) in ordered) {
+                val matchedKey = targets[address.uppercase()]?.first ?: keys.first()
+                val currentPeriod = PairingCrypto.period(now, matchedKey.pairingTime)
+                val extraPeriods = listOf(currentPeriod, currentPeriod - 1, currentPeriod + 1, 1)
+                    .filter { it >= 1 }
+                    .distinct()
+                val ltkCandidates = buildList {
+                    add(primaryLtk.copyOf())
+                    for (p in extraPeriods) {
+                        val candidate = crypto.longKey(matchedKey.mkTO, matchedKey.fid, matchedKey.n, matchedKey.r, p)
+                        if (none { it.contentEquals(candidate) }) add(candidate) else candidate.fill(0)
+                    }
+                }
+                var link: GattClient.Link? = null
+                var kept = false
+                try {
+                    android.util.Log.i("FinderGatt", "ring connecting mac=$address cmd=0x${command.toString(16)} ltks=${ltkCandidates.size}")
+                    link = gatt.open(address, maxAttempts = 1)
+                    var decryptFail: ProtocolException? = null
+                    var workingLtk: ByteArray? = null
+                    for (ltk in ltkCandidates) {
+                        try {
+                            link.exchange(command, payload, ltk)
+                            workingLtk = ltk.copyOf()
+                            break
+                        } catch (error: ProtocolException) {
+                            // 0x9f = CommandUtil.ERROR_TAG_DECRYPTION (period LTK drift); try adjacent period LTK on same link.
+                            if (error.code == "0x9f") {
+                                decryptFail = error
+                            } else {
+                                throw error
+                            }
+                        }
+                    }
+                    val okLtk = workingLtk ?: throw checkNotNull(decryptFail)
+                    if (keepAlive) {
+                        val heldLink = link
+                        val timeoutJob = soundScope.launch {
+                            delay(120_000)
+                            soundLock.withLock {
+                                if (activeSound?.link === heldLink) {
+                                    activeSound?.close()
+                                    activeSound = null
+                                }
+                            }
+                        }
+                        kept = true
+                        return@withContext SoundSession(heldLink, okLtk, timeoutJob)
+                    } else {
+                        okLtk.fill(0)
+                        return@withContext null
+                    }
+                } catch (error: ProtocolException) {
+                    if (error.problem != Problem.OFFLINE && error.code != "0x9f") throw error
+                    lastError = error
+                } finally {
+                    if (!kept) runCatching { link?.close() }
+                    ltkCandidates.forEach { it.fill(0) }
+                }
+            }
+            throw lastError ?: ProtocolException("GATT_CONNECT", Problem.OFFLINE)
+        } finally {
+            targets.values.forEach { it.second.fill(0) }
+            fallback.forEach { it.second.fill(0) }
         }
+    }
+
+    private fun hexToBytes(hex: String): ByteArray = ByteArray(hex.length / 2) { i ->
+        hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
     }
 
     companion object {
