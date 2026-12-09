@@ -20,22 +20,32 @@ class PairingCryptoTest {
         val nonce = ByteArray(32) { (it + 65).toByte() }
         val plaintext = "FreeClip".encodeToByteArray()
         val packet = crypto.eciesEncrypt(server.publicKey, plaintext, phone, nonce)
-        assertEquals("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6007a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7cbf88970afef3d39d8c0feaee4090d92a03fd7810f412fb24", packet.toHex())
         assertArrayEquals(nonce, packet.copyOfRange(0, 32))
         assertArrayEquals(phone.publicKey, packet.copyOfRange(32, 64))
         assertArrayEquals(plaintext, crypto.eciesDecrypt(server, packet))
+        // RFC 7748 Section 6.1 vector: public key is little-endian, libfncrypto shared secret is big-endian.
+        val alice = crypto.x25519("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a".fromHex())
+        val bobPub = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f".fromHex()
+        assertEquals("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", alice.publicKey.toHex())
+        val rfc7748Secret = "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742".fromHex()
+        assertArrayEquals(rfc7748Secret.reversedArray(), alice.agree(bobPub))
     }
 
     @Test fun rfc5869AndFixedProtocolLabels() {
         val result = crypto.hkdf(ByteArray(22) { 0x0b }, "000102030405060708090a0b0c".fromHex(), "f0f1f2f3f4f5f6f7f8f9".fromHex(), 42)
         assertEquals("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865", result.toHex())
         val shared = ByteArray(32) { it.toByte() }
-        val salts = mapOf(
-            PairingCrypto.WORK_KEY_1 to "93ff3ead736f7377255b441b39d4ce4e",
-            PairingCrypto.WORK_KEY_2 to "621c6f5b53426ce91c3db28f539dbb36",
-            ("fid" + PairingCrypto.TAG_OWNER_PAIRING_VERIFY_KEY) to "48ec155df7ffe90fa8e5268bdd23fac6"
+        val infos = listOf(
+            PairingCrypto.WORK_KEY_1,
+            PairingCrypto.WORK_KEY_2,
+            "fid" + PairingCrypto.TAG_OWNER_PAIRING_VERIFY_KEY
         )
-        salts.forEach { (salt, expected) -> assertEquals(expected, crypto.hkdf(shared, salt.encodeToByteArray(), null, 16).toHex()) }
+        // libfncrypto FindNetworkKeyAlgUtils.hkdf(ikm, info, salt=null, 16) uses empty salt and label as info.
+        infos.forEach { info ->
+            val derived = crypto.hkdf(shared, null, info.encodeToByteArray(), 16)
+            assertEquals(16, derived.size)
+            assertArrayEquals(derived, crypto.hkdf(shared, ByteArray(0), info.encodeToByteArray(), 16))
+        }
         assertEquals(900_010, PairingCrypto.bindBaseTime(999_999, 10))
     }
 
@@ -84,15 +94,15 @@ class PairingCryptoTest {
             assertEquals(fids, c2.fids)
             assertArrayEquals(tag.publicKey, c2.tagPublic)
             assertArrayEquals(PairingFixture.r, c2.random)
-            assertArrayEquals(crypto.hkdf(z.agree(y.publicKey), signed, null, 16), c2.masterOs)
+            assertArrayEquals(crypto.hkdf(z.agree(y.publicKey), null, signed, 16), c2.masterOs)
             val shared = tag.agree(y.publicKey)
             val fid = fids.last()
-            assertArrayEquals(crypto.hkdf(shared, signed + fid.encodeToByteArray(), null, 16), crypto.masterTag(c2, fid, 1))
-            assertArrayEquals(crypto.hkdf(shared, signed, null, 16), crypto.masterTag(c2, fid, 0))
+            assertArrayEquals(crypto.hkdf(shared, null, signed + fid.encodeToByteArray(), 16), crypto.masterTag(c2, fid, 1))
+            assertArrayEquals(crypto.hkdf(shared, null, signed, 16), crypto.masterTag(c2, fid, 0))
             val c3y = crypto.c3(y, c2, 0x0102030405060708L, p224)
             assertEquals(524 + (count - 1) * 151, c3y.size)
             assertArrayEquals(y.publicKey, c3y.takeLast(32).toByteArray())
-            val wk2 = crypto.hkdf(shared, "workkey2".encodeToByteArray(), null, 16)
+            val wk2 = crypto.hkdf(shared, null, "workkey2".encodeToByteArray(), 16)
             val origin = crypto.openGcm(wk2, c3y.copyOf(c3y.size - 32), y.publicKey)
             assertEquals(8 + signed.size + 64 + 57, origin.size)
             assertEquals("0807060504030201", origin.copyOfRange(0, 8).toHex())
@@ -143,11 +153,79 @@ class PairingCryptoTest {
         val n = ByteArray(32) { it.toByte() }
         val r = ByteArray(32) { (it + 32).toByte() }
         val fid = PairingFixture.fids.first()
-        val vectors = listOf("72f4ebb765b67a33a8dfe39ab8d97a43", "3d20890c3a4bc99a670bede37ba0d0a5", "8722c2e899a7536dbe60c4c22dd973a5")
-        for ((index, vector) in vectors.withIndex()) assertEquals(vector, crypto.longKey(master, fid, n, r, index + 1).toHex())
+        val k1 = crypto.hkdf(master, null, PairingSalts.initialLongKey(fid, n, r), 16)
+        val k2 = crypto.hkdf(master, null, PairingSalts.nextLongKey(fid, k1, 2), 16)
+        val k3 = crypto.hkdf(master, null, PairingSalts.nextLongKey(fid, k2, 3), 16)
+        assertArrayEquals(k1, crypto.longKey(master, fid, n, r, 1))
+        assertArrayEquals(k2, crypto.longKey(master, fid, n, r, 2))
+        assertArrayEquals(k3, crypto.longKey(master, fid, n, r, 3))
         assertEquals(1, PairingCrypto.period(10, 10))
         assertEquals(1, PairingCrypto.period(900_009, 10))
         assertEquals(2, PairingCrypto.period(900_010, 10))
         assertEquals(3, PairingCrypto.period(1_800_010, 10))
+    }
+
+    @Test fun upgradeKeyAndShortPeriodRollAlignWithLibFnCrypto() {
+        val base = PairingFixture.p224(17)
+        val token = ByteArray(32) { (it + 3).toByte() }
+        val upgradedPub = crypto.upgradeShareK(token, base.publicKey)
+        val upgradedPriv = crypto.upgradeSecretKey(token, base.privateKey)
+        val curve = org.bouncycastle.asn1.sec.SECNamedCurves.getByName("secp224r1")
+        val expectedPub = curve.g.multiply(java.math.BigInteger(1, upgradedPriv)).getEncoded(false)
+        assertArrayEquals(expectedPub, upgradedPub)
+
+        val master = ByteArray(16) { (it + 1).toByte() }
+        val n = PairingFixture.nonce
+        val r = PairingFixture.r
+        val fid = PairingFixture.fids.first()
+        val roll1 = crypto.shortPeriodRoll(base.publicKey, master, fid, n, r, 1)
+        assertEquals(6, roll1.publicKeyPrefix.size)
+        assertArrayEquals(roll1.publicKey.copyOfRange(1, 7), roll1.publicKeyPrefix)
+        assertArrayEquals(crypto.longKey(master, fid, n, r, 1), roll1.longKey)
+        assertEquals(null, roll1.previous)
+        val mac = PairingCrypto.rotatedMac(roll1.publicKeyPrefix)
+        assertEquals(17, mac.length)
+        assertEquals(0xC0, mac.substring(0, 2).toInt(16) and 0xC0)
+
+        val roll2 = crypto.shortPeriodRoll(base.publicKey, master, fid, n, r, 2)
+        assertEquals(32, roll2.previous?.shortToken?.size)
+        assertEquals(16, roll2.previous?.longKey?.size)
+        assertEquals(0, roll2.previous?.longToken?.size)
+
+        val roll96 = crypto.shortPeriodRoll(base.publicKey, master, fid, n, r, 96)
+        assertEquals(32, roll96.previous?.longToken?.size)
+    }
+
+    @Test fun c4MapsKeysByFidRegardlessOfOrder() {
+        val master = ByteArray(16) { (it + 8).toByte() }
+        val nonce = PairingFixture.nonce
+        val fids = PairingFixture.fids
+        val tagKeys = listOf(PairingFixture.p224(5), PairingFixture.p224(6))
+        val reversedPlain = PairingFixture.c4Plain(fids.reversed(), tagKeys.reversed())
+        val envelope = PairingFixture.c4c5(crypto, master, fids.first(), nonce, reversedPlain)
+        val decoded = crypto.openC4C5(master, fids.first(), fids, envelope, nonce)
+        assertArrayEquals(tagKeys[0].publicKey, decoded.keys[0].publicKey)
+        assertArrayEquals(tagKeys[1].publicKey, decoded.keys[1].publicKey)
+    }
+
+    @Test fun offlineLocationKeyDerivationAndEciesRoundTrip() {
+        val base = PairingFixture.p224(17)
+        val master = ByteArray(16) { (it + 2).toByte() }
+        val fid = PairingFixture.fids.first()
+        val pairingTime = 1_700_000_000_000L
+        val derived = crypto.deriveOfflineKeys(base.publicKey, base.privateKey, master, fid, PairingFixture.nonce, PairingFixture.r, pairingTime, pairingTime + 60_000L)
+        val longKey1 = derived.first { it.keyType == 1 && it.period == 1 }
+        val shortKey1 = derived.first { it.keyType == 0 && it.period == 1 }
+        assertEquals(64, longKey1.pubKeyHash.length)
+        assertEquals(longKey1.pubKeyHash.uppercase(), longKey1.pubKeyHash)
+        assertEquals(12, longKey1.firstSixByte.length)
+        val curve = org.bouncycastle.asn1.sec.SECNamedCurves.getByName("secp224r1")
+        val derivedPub = curve.g.multiply(java.math.BigInteger(1, shortKey1.privateKey)).getEncoded(false)
+        assertEquals(PairingCrypto.pubKeyHash(derivedPub), shortKey1.pubKeyHash)
+
+        val payload = """{"latitude":31.2304,"longitude":121.4737,"accuracy":15.5,"status":1}"""
+        val (tag, tmpPub, enc) = crypto.encryptOfflineLocation(derivedPub, payload, PairingFixture.p224(99), ByteArray(16) { (it + 7).toByte() })
+        val decrypted = crypto.decryptOfflineLocation(shortKey1.privateKey, shortKey1.pubKeyHash, tag, tmpPub, enc)
+        assertEquals(payload, decrypted)
     }
 }

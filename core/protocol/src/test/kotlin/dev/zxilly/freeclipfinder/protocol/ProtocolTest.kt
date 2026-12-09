@@ -88,20 +88,22 @@ class ProtocolTest {
         assertTrue(random.reflush().matches(Regex("0\\.[0-9]{17}")))
     }
 
-    @Test fun frameHeadSequenceTlvAndMtuReassembly() {
-        val seq = BleSequence(198)
-        assertEquals(listOf(198, 199, 0, 1), List(4) { seq.next() })
+    @Test fun commandPackagesMatchTheFindNetworkHeader() {
+        val detail = BleFrames.chunks(BleFrame(0x08, 0, ByteArray(0)), 23).single()
+        assertEquals("3308", detail.toHex())
+        assertEquals(0x08, BleFrames.decode(detail).command)
         val fields = (0..4).map { Tlv(it, ByteArray(12) { offset -> (it + offset).toByte() }) }
         val payload = BleFrames.encodeTlvs(fields)
-        val frame = BleFrame(199, 0x16, 0, payload)
+        val frame = BleFrame(0x16, 0, payload)
         val encoded = BleFrames.encode(frame)
-        assertEquals("c71646000000", encoded.copyOfRange(0, 6).toHex())
-        val pieces = BleFrames.chunks(frame, 23)
-        assertEquals(listOf(20, 14, 14, 14, 14), pieces.map { it.size })
-        val reassembled = pieces.reduce(ByteArray::plus)
-        val decoded = BleFrames.decode(reassembled)
-        assertArrayEquals(encoded, reassembled)
-        assertEquals(199, decoded.sequence)
+        assertEquals("331601000000", encoded.copyOfRange(0, 6).toHex())
+        assertArrayEquals(encoded, BleFrames.chunks(frame, 512).single())
+        val smallChunks = BleFrames.chunks(frame, 23)
+        assertTrue(smallChunks.all { it.size <= 20 })
+        val reassembledSmall = checkNotNull(smallChunks.mapNotNull(BleFrameAssembler()::accept).singleOrNull())
+        assertArrayEquals(frame.payload, reassembledSmall.payload)
+        assertThrows(ProtocolException::class.java) { BleFrames.chunks(frame, 9) }
+        val decoded = BleFrames.decode(encoded)
         assertEquals(0x16, decoded.command)
         assertEquals(0, decoded.flags)
         val tlvs = BleFrames.decodeTlvs(decoded.payload)
@@ -109,9 +111,8 @@ class ProtocolTest {
             assertEquals(expected.type, actual.type)
             assertArrayEquals(expected.value, actual.value)
         }
-        val large = BleFrames.encode(BleFrame(0, 0x08, 0, ByteArray(0x010203)))
-        assertEquals("030201", large.copyOfRange(2, 5).toHex())
-        assertThrows(ProtocolException::class.java) { BleFrames.decode(encoded.copyOf(encoded.size - 1)) }
+        assertThrows(ProtocolException::class.java) { BleFrames.decode(byteArrayOf(0x33)) }
+        assertThrows(ProtocolException::class.java) { BleFrames.decode(byteArrayOf(0x33, 0x16, 0x01, 0x00, 0x00, 0x05)) }
         assertThrows(ProtocolException::class.java) { BleFrames.decodeTlvs(byteArrayOf(0, 20, 0)) }
     }
 
@@ -127,43 +128,46 @@ class ProtocolTest {
         assertArrayEquals(data, decoded[0].value)
         assertArrayEquals(byteArrayOf(0x13), decoded[1].value)
         assertArrayEquals(byteArrayOf(42), decoded[2].value)
-        val frame = BleFrame(0, 0x11, 0, encoded)
+        val frame = BleFrame(0x11, 0, encoded)
         val chunks = BleFrames.chunks(frame, 512)
-        assertEquals(listOf(410, 132), chunks.map(ByteArray::size))
-        assertArrayEquals(BleFrames.encode(frame), chunks.reduce(ByteArray::plus))
-        assertThrows(ProtocolException::class.java) { BleFrames.decodeTlvs(byteArrayOf(0x22, 201.toByte()) + ByteArray(201)) }
+        assertEquals(listOf(208, 208, 138), chunks.map(ByteArray::size))
+        assertEquals("331101020000", chunks[0].copyOfRange(0, 6).toHex())
+        assertEquals("331101020100", chunks[1].copyOfRange(0, 6).toHex())
+        assertEquals("331101020200", chunks[2].copyOfRange(0, 6).toHex())
+        val joined = checkNotNull(chunks.mapNotNull(BleFrameAssembler()::accept).singleOrNull())
+        assertArrayEquals(encoded, joined.payload)
+        assertEquals(201, BleFrames.decodeTlvs(byteArrayOf(0x22, 201.toByte()) + ByteArray(201)).single().value.size)
+        assertThrows(ProtocolException::class.java) { BleFrames.decodeTlvs(byteArrayOf(0x22, 201.toByte()) + ByteArray(200)) }
     }
 
     @Test fun encryptedFragmentsHaveIndexAndRoundTripAsOneGcmStream() {
         val key = ByteArray(16) { it.toByte() }
         val crypto = PairingCrypto()
         val plaintext = BleFrames.encodeTlvs(listOf(Tlv(0x27, ByteArray(460) { it.toByte() })))
-        val sequence = BleSequence(199)
-        val logical = BleFrames.seal(sequence.next(), 0x19, plaintext, crypto, key)
-        val chunks = BleFrames.chunks(logical, 512, sequence::next)
-        assertEquals(listOf(211, 211, 103), chunks.map(ByteArray::size))
-        assertEquals("c719cd000001020001", chunks[0].copyOfRange(0, 9).toHex())
-        assertEquals("0019cd000001020101", chunks[1].copyOfRange(0, 9).toHex())
-        assertEquals("011961000001020201", chunks[2].copyOfRange(0, 9).toHex())
+        val logical = BleFrames.seal(0x19, plaintext, crypto, key)
+        val chunks = BleFrames.chunks(logical, 512)
+        assertEquals(listOf(208, 208, 100), chunks.map(ByteArray::size))
+        assertEquals("331901020001", chunks[0].copyOfRange(0, 6).toHex())
+        assertEquals("331901020101", chunks[1].copyOfRange(0, 6).toHex())
+        assertEquals("331901020201", chunks[2].copyOfRange(0, 6).toHex())
 
         val assembler = BleFrameAssembler()
         assertNull(assembler.accept(chunks[0]))
         assertNull(assembler.accept(chunks[2]))
         val reassembled = checkNotNull(assembler.accept(chunks[1]))
-        assertEquals(199, reassembled.sequence)
         assertEquals(BleFrames.ENCRYPTED, reassembled.flags)
         assertArrayEquals(logical.payload, reassembled.payload)
         assertArrayEquals(plaintext, BleFrames.open(reassembled, crypto, key))
         assertThrows(ProtocolException::class.java) { BleFrames.open(reassembled, crypto, null) }
-        val malformed = chunks[0].copyOf().apply { this[7] = 3 }
+        val malformed = chunks[0].copyOf().apply { this[4] = 3 }
         assertThrows(ProtocolException::class.java) { BleFrameAssembler().accept(malformed) }
 
         for (size in 200..203) {
             val clear = ByteArray(size - 32)
-            val one = BleFrames.seal(0, 0x19, clear, crypto, key)
+            val one = BleFrames.seal(0x19, clear, crypto, key)
             val encoded = BleFrames.chunks(one, 512)
             assertEquals(if (size > 202) 2 else 1, encoded.size)
-            assertEquals(if (size == 200) 206 else minOf(202, size) + 9, encoded.first().size)
+            assertEquals(6 + minOf(202, size), encoded.first().size)
             val receiver = BleFrameAssembler()
             val decoded = checkNotNull(encoded.mapNotNull(receiver::accept).singleOrNull())
             assertArrayEquals(clear, BleFrames.open(decoded, crypto, key))

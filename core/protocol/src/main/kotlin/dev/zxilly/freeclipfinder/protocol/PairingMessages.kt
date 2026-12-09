@@ -247,18 +247,27 @@ internal object PairingSalts {
         writeString(PairingCrypto.TAG_OWNER_PAIRING_VERIFY_KEY)
     }
 
-    fun initialLongKey(fid: String, n: ByteArray, r: ByteArray) = wireBytes {
+    fun updateVerify(fid: String) = wireBytes {
+        writeString(fid)
+        writeString(PairingCrypto.UPDATE_VERIFY_KEY)
+    }
+
+    fun initialPeriodToken(fid: String, n: ByteArray, r: ByteArray, label: String) = wireBytes {
         writeString(fid)
         write(n)
         write(r)
-        writeString(PairingCrypto.LONG_PERIOD_KEY)
+        writeString(label)
         writeIntLe(1)
     }
 
-    fun nextLongKey(fid: String, previous: ByteArray, period: Int) = wireBytes {
+    fun nextPeriodToken(fid: String, previous: ByteArray, label: String, index: Int) = wireBytes {
         writeString(fid)
         write(previous)
-        writeString(PairingCrypto.LONG_PERIOD_KEY)
-        writeIntLe(period)
+        writeString(label)
+        writeIntLe(index)
     }
+
+    fun initialLongKey(fid: String, n: ByteArray, r: ByteArray) = initialPeriodToken(fid, n, r, PairingCrypto.LONG_PERIOD_KEY)
+
+    fun nextLongKey(fid: String, previous: ByteArray, period: Int) = nextPeriodToken(fid, previous, PairingCrypto.LONG_PERIOD_KEY, period)
 }

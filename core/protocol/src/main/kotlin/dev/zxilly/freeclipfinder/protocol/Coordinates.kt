@@ -13,7 +13,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 object Coordinates {
-    internal fun position(original: Point, system: CoordinateSystem, accuracy: Double?, time: Long?, stale: Boolean): Position {
+    fun position(original: Point, system: CoordinateSystem, accuracy: Double?, time: Long?, stale: Boolean): Position {
         val wgs = when (system) {
             CoordinateSystem.WGS84 -> original
             CoordinateSystem.GCJ02 -> gcjToWgs(original)

@@ -290,24 +290,26 @@ class NetworkContractTest {
             val base = server.url("/nearby/findnetwork/v1/")
             val network = FindNetworkApi(
                 server.wire("application/json; charset=UTF-8"),
-                { NetworkIdentity("aaid", "d".repeat(64), "ELS-AN00", "fixture-token") },
+                { NetworkIdentity("aaid", "d".repeat(64), "ELS-AN00", "fixture-token", language = "zh", osVersion = "") },
                 base,
                 now = { 1700000000123 }
             )
             val key = "11".repeat(32)
             val signing = "04" + "22".repeat(64)
             val nonce = "33".repeat(32)
-            val entry = """{"encPubKey":"$key","signPubKey":"$signing","nonce":"$nonce","version":"""
-            server.respond("""{"returnCode":"0","result":[""" + entry + "\"9\"}," + entry + "\"10\"}]}")
-            server.respond("""{"returnCode":"0","result":{"pairingMsg":"00c2","timestamp":1700000000100,"prodId":"product","fid":"fid","displayName":"FreeClip 2"}}""")
-            server.respond("""{"returnCode":"0","result":{}}""")
-            server.respond("""{"returnCode":"50002003001"}""")
-            server.respond("""{"returnCode":"0","result":{"bindTime":1700000000456}}""")
-            server.respond("""{"returnCode":"0","result":{}}""")
-            server.respond("""{"returnCode":"0","result":{}}""")
-            server.respond("""{"returnCode":"RET_TAG_NOT_PAIRED"}""")
-            server.respond("""{"returnCode":"0","result":[]}""")
-            server.respond("""{"returnCode":"0","result":[]}""")
+            val entry = """{"qE":"$key","qA":"$signing","nonce":"$nonce","version":"""
+            server.respond("""{"retCode":"0","data":{"pubKeys":[""" + entry + "\"9\"}," + entry + "\"10\"}]}}")
+            server.respond("""{"retCode":"0","data":{"pairingMsg":"00c2","pairingTime":1700000000100,"prodId":"product","fid":"fid","displayName":"FreeClip 2"}}""")
+            server.respond("""{"retCode":"0","data":{}}""")
+            server.respond("""{"retCode":"50002003001","retMsg":"busy"}""")
+            server.respond("""{"retCode":"0","data":{"bindTime":1700000000456}}""")
+            server.respond("""{"retCode":"0","data":{}}""")
+            server.respond("""{"retCode":"0","data":{}}""")
+            server.respond("""{"retCode":"40302002010","retMsg":"not paired"}""")
+            server.respond(
+                """{"retCode":"0","data":{"devList":[{"sn":"sn-1","prodId":"FreeClip2","firmwareVersion":"5.0.0.1","devBasicInfo":{"sn":"sn-1","tagName":"My FreeClip 2","batteryLevel":"88","deviceType":"2"}}],"relationList":[{"deviceSn":"sn-1","deviceFid":"fid-1"}]}}"""
+            )
+            server.respond("""{"retCode":"0","data":[]}""")
             val serverKey = network.keys("0")
             assertEquals("10", serverKey.version)
             assertEquals(65, serverKey.signing.size)
@@ -323,13 +325,18 @@ class NetworkContractTest {
             network.closePairing("session", 1700000000123, cancelled = true)
             network.closePairing("session", 1700000000123, cancelled = false)
             network.unpair("fid")
-            network.devices()
+            val userDevices = network.userDevices()
+            assertEquals(1, userDevices.size)
+            assertEquals("fid-1", userDevices.single().device.id)
+            assertEquals("sn-1", userDevices.single().device.sn)
+            assertEquals("My FreeClip 2", userDevices.single().device.name)
+            assertEquals(88, userDevices.single().device.locateResult.battery)
             network.serialNumbers()
 
             val end = """{"sessionId":"session","bindTime":1700000000123,"event":0}"""
-            val hex = c5.toHex()
+            val hex = c5.toHex().uppercase()
             val expected = linkedMapOf(
-                "tag/server_pub_key/list" to """{"version":"0"}""",
+                "tag/findnetworkpubkey/list" to """{"version":"0"}""",
                 "tag/pairing/preparation" to """{"sessionId":"session","pubVersion":"10","pairingMsg":"0102"}""",
                 "tag/pairing/completion" to """{"sessionId":"session","pairingMsg":"$hex"}""",
                 "tag/pairing/end" to end,
@@ -353,12 +360,12 @@ class NetworkContractTest {
                     assertEquals("d".repeat(64), request.headers["deviceId"])
                     assertEquals("1700000000", request.headers["timeStamp"])
                     assertTrue(request.headers["srcTranID"]!!.matches(Regex("[0-9a-f]{32}")))
-                    assertEquals("zh-CN", request.headers["language"])
+                    assertEquals("zh", request.headers["language"])
                     assertEquals("ELS-AN00", request.headers["deviceType"])
                     assertEquals("61600330", request.headers["sdkVersion"])
-                    assertEquals("Android", request.headers["osVersion"])
+                    assertEquals("", request.headers["osVersion"])
                     assertEquals("6.16.0.330", request.headers["version"])
-                    assertEquals("20211217", request.headers["FindNetworkVersion"])
+                    assertNull(request.headers["FindNetworkVersion"])
                 }
             }
         }

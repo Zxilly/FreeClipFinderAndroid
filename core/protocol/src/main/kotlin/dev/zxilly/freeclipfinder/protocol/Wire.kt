@@ -41,10 +41,14 @@ fun malformed(field: String): Nothing = throw ProtocolException("WIRE_FORMAT", P
 class WireRandom(private val random: SecureRandom = SecureRandom()) {
     fun bytes(size: Int) = ByteArray(size).also(random::nextBytes)
     fun hex(size: Int) = bytes(size).toHex()
-    fun pairingSessionId() = buildString {
-        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-        repeat(16) { append(alphabet[random.nextInt(alphabet.length)]) }
-    }.encodeToByteArray().toHex()
+
+    /** Matches UiPairCenter.startPair: ByteUtil.bytesToHexString(PairComOperator.getNewSessionId().getBytes(UTF_8)). */
+    fun pairingSessionId(): String {
+        val digits = buildString(64) {
+            repeat(64) { append(random.nextInt(10)) }
+        }
+        return digits.encodeToByteArray().toUpperHex()
+    }
     fun trace(seconds: Long) = "01100_02_" + seconds + "_" + random.nextInt(100_000_000).toString().padStart(8, '0')
     fun reflush() = "0." + buildString { repeat(17) { append(random.nextInt(10)) } }
 }
@@ -68,6 +72,7 @@ interface WireTransport {
     suspend fun get(url: Url, headers: Headers): WireReply<Url>
     suspend fun postJson(url: Url, headers: Headers, body: JsonObject): WireReply<Url>
     suspend fun postForm(url: Url, headers: Headers, body: Map<String, String>): WireReply<Url>
+    suspend fun postText(url: Url, headers: Headers, mediaType: String, body: String): WireReply<Url> = throw ProtocolException("WIRE_FORMAT", Problem.FORMAT)
 }
 
 fun WireReply<*>.json(): JsonObject = requireSuccess().let {

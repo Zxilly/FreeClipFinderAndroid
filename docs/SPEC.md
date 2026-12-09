@@ -195,15 +195,30 @@ Write   : 0f9f8001-2ab2-45fb-82db-ba8efceae4b6   (phone → earbud, WRITE_TYPE_D
 Notify  : 0f9f8002-2ab2-45fb-82db-ba8efceae4b6   (earbud → phone, 订阅 CCCD 00002902-0000-1000-8000-00805f9b34fb)
 ```
 - 扫描:`BLUETOOTH_SCAN`(S+) / 旧权限兼容;按 Service UUID 过滤或按名称 `FreeClip`
-- 连接:`connectGatt(autoConnect=false, TRANSPORT_LE)`,连接成功后 `requestMtu(512)`,`onMtuChanged` 后 `discoverServices()`;通知回调数据为完整命令帧
-**命令帧**(帧头 6 字节,已锁定):
+- 连接:`connectGatt(autoConnect=false, TRANSPORT_LE, PHY_LE_1M)`。连上后立刻 `discoverServices()`(先等 MTU 再发现会在部分栈上卡住),同时 `requestMtu(211)`(kit 常量:一包最大 6+202)。订阅完成后最多再等 2 秒 MTU 回调。通知回调是完整的一包。
+**命令包**(来自 kit `Command.getCommandHeader` + `CommandUtil.splice*Package`,serviceId 固定 `0x33`):
+
+无 `configType` 的命令(0x00–0x08,以及 0x15)在载荷为空时只有两字节。`queryAllTagInfo` 请求 = `33 08`:
 ```
-[0]   seq   (0..199,每连接递增取模)
-[1]   cmdId
-[2..4] len   (payload 长度, LE24)
-[5]   flags (0x00 明文 / 0x01 加密)
+[0] serviceId 0x33
+[1] cmdId
+```
+
+带 `configType=0x01` 的命令(0x10/0x11/0x12/0x13/0x14/0x16/0x18/0x19/0x1C)。单包(明文 TLV 或密文 ≤200B):
+```
+[0] 0x33
+[1] cmdId
+[2] configType 0x01
+[3] 0x00          单包标记
+[4] 0x00
+[5] flags         0x00 明文 / 0x01 加密
 [6..] payload
 ```
+载荷 >200B 时按 202B 切原始字节(不按 TLV 边界),每包:
+```
+[0] 0x33  [1] cmdId  [2] 0x01  [3] N-1  [4] index  [5] flags  [6..] ≤202B
+```
+`byte[3]==0` 是单包;`byte[3]` 在多包里是包数减一,不是包数。接收端按 index 拼回后再解析。`flags=0x01` 时拼完的整段才是 `IV16‖CT‖TAG16`。
 
 **TLV 编码(payload 明文形态)**:
 ```
@@ -211,7 +226,7 @@ Notify  : 0f9f8002-2ab2-45fb-82db-ba8efceae4b6   (earbud → phone, 订阅 CCCD 
 ```
 - len 为**单字节**;value >200B 拆成**多条同 type TLV**(每片 ≤200B),接收端**合并连续同 type 的 TLV**
 - flags=0x01 时:**整段 TLV 字节流**(拼接后)加密入帧:`gcm3(ltk_current, tlvBytes, aad=null)` → `IV16‖CT‖TAG16`
-- 加密后数据 >200B 时多包发送:N=ceil(L/202) 片,每片帧 = `[6B 头][N-1][index][flags][≤202B 片]`;接收端按 index 重组出完整密文再解密
+- 加密后数据 >200B 时走上面的多包格式;接收端按 index 重组出完整密文再解密
 
 **响应路由**:
 - 请求/响应用同一 cmdId(0x08/0x10/0x11/0x12);响应帧 flags 与请求一致(flags=0x01 先解密再按 TLV 解析)
@@ -223,7 +238,7 @@ Notify  : 0f9f8002-2ab2-45fb-82db-ba8efceae4b6   (earbud → phone, 订阅 CCCD 
 queryAllTagInfo           cmdId=0x08 flags=0x00   响应 TLV types 0x00..0x0D
 startConfiguration        cmdId=0x10 flags=0x00   TLV(0x20, nonce32)        → 响应=同cmdId,合并TLV值=C0(≥262B)
 configurationFinal         cmdId=0x11 flags=0x00   TLV(0x22, c3‖ephY.pub32) → 响应=同cmdId,合并TLV值=C4C5块
-finishConfiguration       cmdId=0x12 flags=0x00   TLV(0x24, {0x00})         → 响应首字节 0x00=成功
+finishConfiguration       cmdId=0x12 flags=0x00   TLV(0x24, {0x00})         haveReply=false,写成功即继续
 configurationKeyRoll      cmdId=0x19 flags=0x01   TLV(0x27,nextRollData)‖TLV(0x2B,utc8B)‖TLV(0x43,时区2B)
 configurationAdvFrequency cmdId=0x1C flags=0x01   TLV(0x2C, 频率参数)
 unPair                    cmdId=0x18 flags=0x01   TLV(0x81, {0x18})
@@ -365,7 +380,7 @@ POST_NOTIFICATIONS(前台服务通知)
 6. **HKDF 标签**:RFC 5869 向量 + 本规格 ikm/salt/info 组合的确定性输出
 7. **GCM 两种形态**:roundtrip + IV 位置断言
 8. **配对派生**:固定 eph/salt 向量断言 C1明文布局(nonce32‖Y32‖C0)、C2 切片偏移(V/S2/uid20/fids/Xpub32/r32 与 n_fid=(len-244)/151)、C3 origin 长度(8+V+64+57)、C4C5 切片(单 fid:总 222 = c4ct 142 + c5 80;C4明文 110 = label23+状态2+P57+sk28)
-9. **BLE 帧编解码**:seq 模 200、头 6B、TLV 单字节 len 往返、>200B 同 type 分片与合并、>200B 加密载荷 202B 多包分片重组、flags=0x01 加解密
+9. **BLE 帧编解码**:`queryAllTagInfo` 为 `33 08`;configType 命令头 `33‖cmd‖01‖00‖00‖flags`;TLV 单字节 len 往返、>200B 同 type 分片与合并、>200B 载荷按 202B 多包(`byte[3]=N-1`)重组、flags=0x01 加解密
 10. **LTK 链**:ltk_1 向量 + ltk_i 链式派生(period 对齐 900000ms 网格)
 11. **keyRoll 数据**:nextRollData 结构与 0x2B 小端时间
 12. **MockWebServer**:登录 10 步流程(含多账号分支、验证码错误分支)、设备列表→定位→轮询、响铃头断言、v1 配对端点 body 断言(preparation/completion/end/unpairing)

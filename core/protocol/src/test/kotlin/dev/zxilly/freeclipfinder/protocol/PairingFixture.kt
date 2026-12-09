@@ -32,7 +32,7 @@ internal object PairingFixture {
     }
 
     fun c2(crypto: PairingCrypto, z: X25519KeyPair, yPublic: ByteArray, v: ByteArray, signature: ByteArray = sign(v)): ByteArray {
-        val wk1 = crypto.hkdf(z.agree(yPublic), "workkey1".encodeToByteArray(), null, 16)
+        val wk1 = crypto.hkdf(z.agree(yPublic), null, "workkey1".encodeToByteArray(), 16)
         return z.publicKey + crypto.gcm(wk1, v + signature, z.publicKey)
     }
 
@@ -58,7 +58,7 @@ internal object PairingFixture {
     }
 
     fun c4c5(crypto: PairingCrypto, master: ByteArray, fid: String, nonce: ByteArray, c4: ByteArray): ByteArray {
-        val vk = crypto.hkdf(master, (fid + "TagOwnerPairingVerifyKey").encodeToByteArray(), null, 16)
+        val vk = crypto.hkdf(master, null, (fid + "TagOwnerPairingVerifyKey").encodeToByteArray(), 16)
         return crypto.gcm(vk, c4, nonce) + c5
     }
 }

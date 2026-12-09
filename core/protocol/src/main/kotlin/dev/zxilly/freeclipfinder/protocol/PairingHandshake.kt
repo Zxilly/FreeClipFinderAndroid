@@ -1,5 +1,6 @@
 package dev.zxilly.freeclipfinder.protocol
 
+import dev.zxilly.freeclipfinder.model.ProtocolException
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -14,6 +15,7 @@ interface PairingGateway {
 interface PairingLink {
     suspend fun exchange(command: Int, payload: ByteArray, key: ByteArray? = null): ByteArray
     suspend fun send(command: Int, payload: ByteArray, key: ByteArray)
+    suspend fun write(command: Int, payload: ByteArray)
 }
 
 enum class PairingStage { C0, REGISTER, KEY_ROLL }
@@ -68,32 +70,55 @@ class PairingHandshake(
         try {
             val prep = network.prepare(session, server.version, c1)
             val c2 = crypto.openC2(y, prep.message, server.signing)
-            if (prep.fid !in c2.fids) malformed("preparation.fid")
+            val cloudFids = prep.fid.split(';').map(String::trim).filter(String::isNotEmpty)
+            if (cloudFids.isEmpty() || cloudFids.any { it !in c2.fids }) malformed("preparation.fid")
+            // Match PairCalcOperator.updateFidsToBean (line 375) and libfindnetwork_service.z.so:
+            // proxy/primary FID is the first FID extracted from V (c2.fids.first()), not cloudFids.first().
+            val initialFid = c2.fids.first()
             val timestamp = prep.timestamp.takeUnless { it == 0L } ?: clock()
-            val time = PairingCrypto.bindBaseTime(timestamp, previousPairingTime(c2.uid, prep.fid))
-            val masters = c2.fids.associateWith { crypto.masterTag(c2, it, componentType = 1) }
+            val time = PairingCrypto.bindBaseTime(timestamp, previousPairingTime(c2.uid, initialFid))
             val ephP = crypto.p224()
-            val c3y = crypto.c3(y, c2, time, ephP)
+            val c3y = crypto.c3(y, c2, timestamp, ephP)
             val c4c5 = responseValue(link.exchange(BleCommands.CONFIGURATION_FINAL, field(BleCommands.CONFIGURATION_FINAL_TLV, c3y)), "C4C5")
-            val c4 = crypto.openC4C5(masters.getValue(prep.fid), prep.fid, c2.fids, c4c5, nonce)
-            val tagKeys = c4.keys.map { crypto.combine224(ephP, it) }
-            network.complete(session, c4.c5)
+            var primaryFid = c2.fids.first()
+            var masters = c2.fids.associateWith { crypto.masterTag(c2, it, componentType = 1) }
+            var c4: VerifiedC4C5? = null
+            var lastAuth: ProtocolException? = null
+            outer@ for (compType in intArrayOf(1, 0)) {
+                val candidateMasters = c2.fids.associateWith { crypto.masterTag(c2, it, componentType = compType) }
+                for (candidateFid in c2.fids) {
+                    try {
+                        c4 = crypto.openC4C5(candidateMasters.getValue(candidateFid), candidateFid, c2.fids, c4c5, nonce)
+                        primaryFid = candidateFid
+                        masters = candidateMasters
+                        break@outer
+                    } catch (error: ProtocolException) {
+                        if (error.code == "GCM_AUTH") {
+                            lastAuth = error
+                        } else {
+                            throw error
+                        }
+                    }
+                }
+            }
+            val verifiedC4 = c4 ?: throw checkNotNull(lastAuth)
+            val tagKeys = verifiedC4.keys.map { crypto.combine224(ephP, it) }
+            network.complete(session, verifiedC4.c5)
 
-            val finish = link.exchange(BleCommands.FINISH_CONFIGURATION, field(BleCommands.CONFIGURATION_FINISH_TLV, byteArrayOf(0)))
-            if (finish.isEmpty()) malformed("finishConfiguration")
-            BleFrames.checkResult(finish.wireSource().readOctet())
+            // config.json sets haveReply=false: the write itself is the completion.
+            link.write(BleCommands.FINISH_CONFIGURATION, field(BleCommands.CONFIGURATION_FINISH_TLV, byteArrayOf(0)))
             val bindTime = network.end(session, clock())
             ended = true
             val records = c2.fids.zip(tagKeys).map { (fid, tag) ->
                 PairingRecord(
-                    c2.uid, fid, prep.fid, tag.publicKey, tag.privateKey, c2.masterOs,
+                    c2.uid, fid, primaryFid, tag.publicKey, tag.privateKey, c2.masterOs,
                     masters.getValue(fid), nonce, c2.random, time, bindTime, prep.productId, prep.displayName.ifBlank { displayName }
                 )
             }
             stage(PairingStage.KEY_ROLL)
             var rollError: Exception? = null
             try {
-                roll(link, records.first { it.fid == prep.fid })
+                roll(link, records.first { it.fid == primaryFid })
             } catch (error: Exception) {
                 rollError = error
                 throw error
@@ -125,13 +150,12 @@ class PairingHandshake(
     private suspend fun roll(link: PairingLink, record: PairingRecord) {
         val now = clock()
         val period = PairingCrypto.period(now, record.pairingTime)
-        // The initial roll uses the newly combined public key. Historical roll values require additional wire vectors.
-        val payload = KeyRoll.payload(now, record.pairingTime, timezone(now), record.keyP)
-        val key = crypto.longKey(record.mkTO, record.fid, record.nonce, record.random, period)
+        val roll = crypto.shortPeriodRoll(record.keyP, record.mkTO, record.fid, record.nonce, record.random, period)
+        val payload = KeyRoll.payload(now, record.pairingTime, timezone(now), roll.publicKeyPrefix, roll.previous)
         try {
-            link.send(BleCommands.KEY_ROLL, payload, key)
+            link.send(BleCommands.KEY_ROLL, payload, roll.longKey)
         } finally {
-            key.fill(0)
+            roll.clear()
         }
     }
 
@@ -140,10 +164,14 @@ class PairingHandshake(
     private fun field(type: Int, value: ByteArray) = BleFrames.encodeTlvs(listOf(Tlv(type, value)))
 
     private fun decodeVersion(value: ByteArray): String {
-        if (value.isEmpty()) malformed("findNetworkVersion")
-        if (value.all { it in 0x21..0x7e }) return value.decodeToString()
-        if (value.size > 4) malformed("findNetworkVersion")
-        return value.wireSource().apply { repeat(Int.SIZE_BYTES - value.size) { writeByte(0) } }
+        val trimmed = value.dropLastWhile { it == 0.toByte() }.toByteArray()
+        if (trimmed.isEmpty()) malformed("findNetworkVersion")
+        if (trimmed.all { it in 0x20..0x7e }) {
+            val text = trimmed.decodeToString().trim()
+            if (text.isNotEmpty()) return text
+        }
+        if (trimmed.size > 4) malformed("findNetworkVersion")
+        return trimmed.wireSource().apply { repeat(Int.SIZE_BYTES - trimmed.size) { writeByte(0) } }
             .readIntLe().toUInt().toString()
     }
 }

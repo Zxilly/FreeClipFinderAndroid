@@ -38,22 +38,22 @@ class PairingMessagesTest {
     }
 
     @Test fun keyRollCodecReadsTheWireTimeAndHistoricalFields() {
-        val key = PairingFixture.p224(5).publicKey
+        val key = PairingCrypto.publicKeyPrefix(PairingFixture.p224(5).publicKey)
         val short = ByteArray(32) { 7 }
         val longKey = ByteArray(16) { 9 }
-        val long = ByteArray(5) { 11 }
-        val roll = "204e000002000000".fromHex() + key + short + longKey + long
-        val data = KeyRollData.parse(roll, 57)
+        val long = ByteArray(32) { 11 }
+        val roll = "204e000060000000".fromHex() + key + short + longKey + long
+        val data = KeyRollData.parse(roll, 6)
         assertEquals(20_000, data.untilNext)
-        assertEquals(2, data.period)
+        assertEquals(96, data.period)
         assertArrayEquals(long, data.previous?.longToken)
         assertArrayEquals(roll, data.serialize())
 
-        val time = KeyRollClock.parse("0807060504030201".fromHex(), "fd1e".fromHex())
+        val time = KeyRollClock.parse("0807060504030201".fromHex(), "831e".fromHex())
         assertEquals(0x0102030405060708L, time.utc)
         assertEquals(-3, time.hours)
         assertEquals(30, time.minutes)
         assertEquals("0807060504030201", time.serializeUtc().toHex())
-        assertEquals("fd1e", time.serializeTimeZone().toHex())
+        assertEquals("831e", time.serializeTimeZone().toHex())
     }
 }
