@@ -4,7 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
-import android.net.NetworkInfo
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -15,9 +15,8 @@ import java.util.Locale
 
 internal fun accountLoginFacts(context: Context, account: String, accountUuid: String): AccountLoginFacts {
     val model = Build.MODEL.ifBlank { "unknown" }
-    val userId = currentAndroidUserId()
-    val hardwareId = unitedDeviceId(context, userId)
-    val deviceId = hardwareId.ifBlank { accountUuid }
+    // A regular Android app cannot rely on privileged hardware identifiers.
+    // Keep the existing account UUID fallback for both login and token requests.
     return AccountLoginFacts(
         account = account.trim(),
         accountType = accountType(account),
@@ -25,8 +24,8 @@ internal fun accountLoginFacts(context: Context, account: String, accountUuid: S
         osVersion = Build.VERSION.RELEASE,
         plmn = simOperator(context),
         language = language(context),
-        deviceId = deviceId,
-        deviceType = if (hardwareId.isBlank()) "6" else phoneType(context),
+        deviceId = accountUuid,
+        deviceType = "6",
         deviceAlias = deviceAlias(context, model),
         terminalCategory = "-1",
         netType = netType(context),
@@ -44,13 +43,10 @@ internal fun accountLoginFacts(context: Context, account: String, accountUuid: S
 /** Builds StAuthDevice with the EXACT same deviceId / deviceType / uuid used during loginV3. */
 internal fun accountStAuthDevice(context: Context, accountUuid: String): StAuthDevice {
     val model = Build.MODEL.ifBlank { "unknown" }
-    val userId = currentAndroidUserId()
-    val hardwareId = unitedDeviceId(context, userId)
-    val deviceId = hardwareId.ifBlank { accountUuid }
     return StAuthDevice(
         uuid = accountUuid,
-        deviceId = deviceId,
-        deviceType = if (hardwareId.isBlank()) "6" else phoneType(context),
+        deviceId = accountUuid,
+        deviceType = "6",
         terminalType = model,
         deviceSecure = context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true,
         wifiSsid = "",
@@ -63,11 +59,6 @@ internal fun accountStAuthDevice(context: Context, accountUuid: String): StAuthD
     )
 }
 
-private fun currentAndroidUserId(): Int = runCatching {
-    val method = Class.forName("android.os.UserHandle").getMethod("myUserId")
-    method.invoke(null) as Int
-}.getOrDefault(-1)
-
 private fun accountType(raw: String): String {
     var value = raw.trim()
     if (value.startsWith("+")) value = value.replace("+", "00")
@@ -79,18 +70,6 @@ private fun accountType(raw: String): String {
     }
 }
 
-private fun unitedDeviceId(context: Context, userId: Int): String {
-    if (context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return ""
-    val id = runCatching { context.getSystemService(TelephonyManager::class.java)?.deviceId }.getOrNull().orEmpty()
-    if (id.isBlank() || id.equals("unknown", ignoreCase = true) || id == "NULL") return ""
-    return if (Build.VERSION.SDK_INT > 22 && userId != 0 && userId != -1) id + "_" + userId else id
-}
-
-private fun phoneType(context: Context): String {
-    val type = runCatching { context.getSystemService(TelephonyManager::class.java)?.phoneType }.getOrDefault(TelephonyManager.PHONE_TYPE_NONE)
-    return if (type == TelephonyManager.PHONE_TYPE_CDMA) "2" else "0"
-}
-
 private fun deviceAlias(context: Context, model: String): String {
     val unified = runCatching { Settings.Global.getString(context.contentResolver, "unified_device_name") }.getOrNull()
     return (unified?.takeIf { it.isNotBlank() } ?: model).filterNot { it.isSurrogate() }
@@ -100,7 +79,7 @@ private fun simOperator(context: Context): String {
     val telephony = context.getSystemService(TelephonyManager::class.java) ?: return "00000"
     val operator = runCatching {
         if (telephony.simState == TelephonyManager.SIM_STATE_READY) {
-            telephony.simOperator.ifBlank { telephony.subscriberId?.take(5).orEmpty() }
+            telephony.simOperator
         } else {
             ""
         }
@@ -108,27 +87,14 @@ private fun simOperator(context: Context): String {
     return operator.ifBlank { "00000" }
 }
 
-@Suppress("DEPRECATION")
 private fun netType(context: Context): String {
+    if (context.checkSelfPermission(Manifest.permission.ACCESS_NETWORK_STATE) != PackageManager.PERMISSION_GRANTED) return "NONE"
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return "NONE"
-    val active = runCatching { manager.activeNetworkInfo }.getOrNull()
-    if (active?.isAvailable != true) return "NONE"
-    val wifi = runCatching { manager.getNetworkInfo(ConnectivityManager.TYPE_WIFI) }.getOrNull()
-    val state = wifi?.state
-    if (state == NetworkInfo.State.CONNECTED || state == NetworkInfo.State.CONNECTING) return "WIFI"
-    val kind = runCatching { context.getSystemService(TelephonyManager::class.java)?.networkType }.getOrNull() ?: return "NONE"
-    return when (kind) {
-        TelephonyManager.NETWORK_TYPE_GPRS, TelephonyManager.NETWORK_TYPE_EDGE, TelephonyManager.NETWORK_TYPE_CDMA,
-        TelephonyManager.NETWORK_TYPE_1xRTT, TelephonyManager.NETWORK_TYPE_IDEN -> "2G"
-
-        TelephonyManager.NETWORK_TYPE_LTE -> "4G"
-
-        TelephonyManager.NETWORK_TYPE_UMTS, TelephonyManager.NETWORK_TYPE_EVDO_0, TelephonyManager.NETWORK_TYPE_EVDO_A,
-        TelephonyManager.NETWORK_TYPE_HSDPA, TelephonyManager.NETWORK_TYPE_HSUPA, TelephonyManager.NETWORK_TYPE_HSPA,
-        TelephonyManager.NETWORK_TYPE_EVDO_B, TelephonyManager.NETWORK_TYPE_EHRPD, TelephonyManager.NETWORK_TYPE_HSPAP -> "3G"
-
-        else -> "NONE"
-    }
+    val network = manager.activeNetwork ?: return "NONE"
+    val capabilities = manager.getNetworkCapabilities(network) ?: return "NONE"
+    // The active transport is public. The cellular radio subtype needs
+    // telephony permissions this app does not request.
+    return if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) "WIFI" else "NONE"
 }
 
 private fun language(context: Context): String {

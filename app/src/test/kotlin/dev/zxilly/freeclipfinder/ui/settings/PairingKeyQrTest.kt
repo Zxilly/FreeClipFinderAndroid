@@ -10,6 +10,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Random
 
 class PairingKeyQrTest {
     @Test
@@ -44,29 +45,7 @@ class PairingKeyQrTest {
         // QR Version <= 13 (69 modules + 4 margin = 73) vs old Version 22 (109)
         assertTrue("Expected compact QR width <= 77, got ${matrix.width}", matrix.width <= 77)
 
-        // Render into a synthetic 4x-scaled YUV luminance frame with padded rowStride (> width)
-        val scale = 4
-        val width = matrix.width * scale
-        val height = matrix.height * scale
-        val rowStride = width + 64
-        val luma = ByteArray(rowStride * height) { 0xFF.toByte() }
-        for (my in 0 until matrix.height) {
-            for (mx in 0 until matrix.width) {
-                val value = if (matrix.get(mx, my)) 0x10.toByte() else 0xF0.toByte()
-                for (dy in 0 until scale) {
-                    val rowStart = (my * scale + dy) * rowStride + mx * scale
-                    for (dx in 0 until scale) {
-                        luma[rowStart + dx] = value
-                    }
-                }
-            }
-        }
-
-        val hints = mapOf(
-            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-            DecodeHintType.TRY_HARDER to true
-        )
-        val decodedText = decodePairingKeyQrLuma(QRCodeReader(), luma, rowStride, width, height, hints)
+        val decodedText = decodeSyntheticFrame(payload)
         assertEquals(payload, decodedText)
         val restored = PairingKeyTransfer.decode(decodedText!!, ownerId = "user-b")
         assertEquals(3, restored.size)
@@ -75,5 +54,37 @@ class PairingKeyQrTest {
             assertArrayEquals(keys[i].keyP, restored[i].keyP)
             assertArrayEquals(keys[i].skc, restored[i].skc)
         }
+    }
+
+    @Test
+    fun decodesAxisAlignedQrWhenFinderDetectionFails() {
+        // Fixed synthetic data, not a pairing export or a real device identity.
+        val alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:"
+        val random = Random(5)
+        val payload = buildString {
+            append("FIXTURE:")
+            while (length < 425) append(alphabet[random.nextInt(alphabet.length)])
+        }
+        assertEquals(payload, decodeSyntheticFrame(payload))
+    }
+
+    private fun decodeSyntheticFrame(payload: String): String? {
+        val matrix = encodePairingKeyQrMatrix(payload)
+        val scale = 4
+        val width = matrix.width * scale
+        val height = matrix.height * scale
+        val rowStride = width + 64
+        val luma = ByteArray(rowStride * height) { 0xFF.toByte() }
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                luma[y * rowStride + x] = if (matrix.get(x / scale, y / scale)) 0x10.toByte() else 0xF0.toByte()
+            }
+        }
+
+        val hints = mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true
+        )
+        return decodePairingKeyQrLuma(QRCodeReader(), luma, rowStride, width, height, hints)
     }
 }

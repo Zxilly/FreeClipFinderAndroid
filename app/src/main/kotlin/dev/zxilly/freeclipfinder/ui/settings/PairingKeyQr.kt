@@ -321,8 +321,12 @@ internal fun decodePairingKeyQrLuma(
         height,
         false
     )
+    val global = BinaryBitmap(GlobalHistogramBinarizer(source))
     return decodeBitmap(reader, BinaryBitmap(HybridBinarizer(source)), hints)
-        ?: decodeBitmap(reader, BinaryBitmap(GlobalHistogramBinarizer(source)), hints)
+        ?: decodeBitmap(reader, global, hints)
+        // For a square-on QR, a false finder/alignment candidate can fail even
+        // with a clean frame. Pure decoding can sample the axis-aligned image.
+        ?: decodeBitmap(reader, global, hints + (DecodeHintType.PURE_BARCODE to true))
 }
 
 private fun decodeBitmap(reader: QRCodeReader, bitmap: BinaryBitmap, hints: Map<DecodeHintType, Any>): String? = try {
