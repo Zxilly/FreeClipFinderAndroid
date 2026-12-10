@@ -6,11 +6,11 @@ import com.google.zxing.qrcode.QRCodeReader
 import dev.zxilly.freeclipfinder.model.PairingKey
 import dev.zxilly.freeclipfinder.protocol.PairingCrypto
 import dev.zxilly.freeclipfinder.protocol.PairingKeyTransfer
+import java.util.Random
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Random
 
 class PairingKeyQrTest {
     @Test
