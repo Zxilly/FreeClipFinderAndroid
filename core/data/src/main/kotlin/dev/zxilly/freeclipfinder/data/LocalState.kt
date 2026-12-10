@@ -115,6 +115,26 @@ class LocalState @Inject constructor(
         }
     }
 
+    suspend fun shortPeriodHint(fid: String): Int? {
+        val raw = context.settings.data.first()[SHORT_PERIOD_HINTS] ?: return null
+        return runCatching { wireJson.decodeFromString<Map<String, Int>>(raw)[fid] }.getOrNull()
+    }
+
+    suspend fun rememberShortPeriod(fid: String, period: Int) {
+        if (period <= 0) return
+        context.settings.edit { settings ->
+            val current = settings[SHORT_PERIOD_HINTS]
+                ?.let { runCatching { wireJson.decodeFromString<Map<String, Int>>(it) }.getOrNull() }
+                .orEmpty()
+                .toMutableMap()
+            val prev = current[fid] ?: 0
+            if (period >= prev) {
+                current[fid] = period
+                settings[SHORT_PERIOD_HINTS] = wireJson.encodeToString(current)
+            }
+        }
+    }
+
     companion object {
         private val ACCOUNT = stringPreferencesKey("account")
         private val ACCOUNT_UUID = stringPreferencesKey("account_uuid")
@@ -130,6 +150,7 @@ class LocalState @Inject constructor(
         private val SERVER_KEY_PUBLIC_VERSION = stringPreferencesKey("server_pub_version")
         private val SERVER_KEY_ENCRYPTION = stringPreferencesKey("server_pub_encryption")
         private val SERVER_KEY_SIGNING = stringPreferencesKey("server_pub_signing")
+        private val SHORT_PERIOD_HINTS = stringPreferencesKey("short_period_hints")
     }
 }
 

@@ -19,7 +19,10 @@ import kotlin.math.sqrt
 class OfflineLocationResolver(
     private val network: FindNetworkApi,
     private val crypto: PairingCrypto = PairingCrypto(),
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val shortPeriodHint: suspend (String) -> Int? = { null },
+    private val rememberShortPeriod: suspend (String, Int) -> Unit = { _, _ -> },
+    private val trace: (String) -> Unit = {}
 ) {
     suspend fun locate(keys: List<PairingKey>): LocationResult {
         val now = clock()
@@ -31,6 +34,7 @@ class OfflineLocationResolver(
             val basePub = key.keyP ?: continue
             val baseSk = key.skc ?: continue
             if (basePub.size != PairingCrypto.PUBLIC_KEY_224 || baseSk.size != PairingCrypto.PRIVATE_KEY_224) continue
+            val hint = shortPeriodHint(key.fid)
             val derived = crypto.deriveOfflineKeys(
                 basicPublicKey = basePub,
                 basicSecretKey = baseSk,
@@ -39,57 +43,97 @@ class OfflineLocationResolver(
                 n = key.n,
                 r = key.r,
                 pairingTime = key.pairingTime,
-                now = now
+                now = now,
+                shortLookbackPeriods = 96,
+                hintShortPeriod = hint
             )
             try {
                 val byHash = derived.associateBy { it.pubKeyHash.uppercase(Locale.US) }
-                val queries = derived.map {
-                    OfflinePubKeyQuery(
-                        createTime = it.createTime,
-                        firstSixByte = it.firstSixByte,
-                        keyType = it.keyType,
-                        pij = it.period,
-                        pubKeyHash = it.pubKeyHash
-                    )
-                }
-                val records = network.offlineLocations(key.fid, queries)
-                for (record in records) {
-                    val match = byHash[record.offlinePublicKey.uppercase(Locale.US)] ?: continue
-                    val plainText = runCatching {
-                        crypto.decryptOfflineLocation(
-                            privateKey = match.privateKey,
-                            pubKeyHashHex = record.offlinePublicKey,
-                            tagB64 = record.tag,
-                            tmpPubB64 = record.tmpPublicKey,
-                            encLocationB64 = record.encLocation
+                // Prioritize daily long keys, then tracked hint window, then initial probe, then newest wall-clock short keys.
+                val ordered = derived.sortedWith(
+                    compareByDescending<OfflineDerivedKey> { it.keyType }
+                        .thenByDescending { hint != null && it.period in (hint - 2)..(hint + PairingCrypto.HINT_SHORT_LOOKAHEAD) }
+                        .thenByDescending { it.period <= PairingCrypto.INITIAL_SHORT_KEY_PROBE }
+                        .thenByDescending { it.period }
+                )
+                var totalRecords = 0
+                var totalDecrypted = 0
+                var maxMatchedShort = 0
+                val matchedSummary = mutableListOf<String>()
+                for (batch in ordered.chunked(BATCH_SIZE)) {
+                    val queries = batch.map {
+                        OfflinePubKeyQuery(
+                            createTime = it.createTime,
+                            firstSixByte = it.firstSixByte,
+                            keyType = it.keyType,
+                            pij = it.period,
+                            pubKeyHash = it.pubKeyHash
                         )
-                    }.getOrNull() ?: continue
-                    val json = runCatching { wireJson.parseToJsonElement(plainText).objectValue() }.getOrNull() ?: continue
-                    val lat = json.text("latitude")?.toDoubleOrNull() ?: continue
-                    val lng = json.text("longitude")?.toDoubleOrNull() ?: continue
-                    if (lat == 0.0 && lng == 0.0) continue
-                    val accuracy = json.text("accuracy")?.toDoubleOrNull()?.takeIf { it >= 0.0 }
-                    val time = record.broadcastTime.takeIf { it > 0L }
-                    val position = Coordinates.position(
-                        original = Point(lat, lng),
-                        system = CoordinateSystem.WGS84,
-                        accuracy = accuracy,
-                        time = time,
-                        stale = false
-                    )
-                    rawPositions += position
-                    val battery = parseBatteryPercent(record.battery)
-                    if (battery != null && (time ?: 0L) >= latestBatteryTime) {
-                        latestBattery = battery
-                        latestBatteryTime = time ?: 0L
+                    }
+                    val records = network.offlineLocations(key.fid, queries)
+                    totalRecords += records.size
+                    for (record in records) {
+                        val match = byHash[record.offlinePublicKey.uppercase(Locale.US)] ?: continue
+                        val plainText = runCatching {
+                            crypto.decryptOfflineLocation(
+                                privateKey = match.privateKey,
+                                pubKeyHashHex = record.offlinePublicKey,
+                                tagB64 = record.tag,
+                                tmpPubB64 = record.tmpPublicKey,
+                                encLocationB64 = record.encLocation
+                            )
+                        }.getOrNull() ?: continue
+                        val json = runCatching { wireJson.parseToJsonElement(plainText).objectValue() }.getOrNull() ?: continue
+                        val lat = json.text("latitude")?.toDoubleOrNull() ?: continue
+                        val lng = json.text("longitude")?.toDoubleOrNull() ?: continue
+                        if (lat == 0.0 && lng == 0.0) continue
+                        val accuracy = json.text("accuracy")?.toDoubleOrNull()?.takeIf { it >= 0.0 }
+                        val time = record.broadcastTime.takeIf { it > 0L }
+                        val position = Coordinates.position(
+                            original = Point(lat, lng),
+                            system = CoordinateSystem.WGS84,
+                            accuracy = accuracy,
+                            time = time,
+                            stale = false
+                        )
+                        rawPositions += position
+                        totalDecrypted += 1
+                        if (match.keyType == 0 && match.period > maxMatchedShort) {
+                            maxMatchedShort = match.period
+                        }
+                        if (matchedSummary.size < 6) {
+                            matchedSummary += "t${match.keyType}:p${match.period}"
+                        }
+                        val battery = parseBatteryPercent(record.battery)
+                        if (battery != null && (time ?: 0L) >= latestBatteryTime) {
+                            latestBattery = battery
+                            latestBatteryTime = time ?: 0L
+                        }
+                    }
+                    // Stop querying older fallback short-period batches once this FID already has decrypted hits.
+                    val isFallbackBatch = batch.all {
+                        it.keyType == 0 &&
+                            it.period > PairingCrypto.INITIAL_SHORT_KEY_PROBE &&
+                            (hint == null || it.period !in (hint - 2)..(hint + PairingCrypto.HINT_SHORT_LOOKAHEAD))
+                    }
+                    if (totalDecrypted > 0 && isFallbackBatch) {
+                        break
                     }
                 }
+                if (maxMatchedShort > 0) {
+                    rememberShortPeriod(key.fid, maxMatchedShort)
+                }
+                trace(
+                    "fid=..${key.fid.takeLast(4)} hint=$hint keys=${ordered.size} records=$totalRecords " +
+                        "decrypted=$totalDecrypted maxShort=$maxMatchedShort hits=${matchedSummary.joinToString(",")}"
+                )
             } finally {
                 derived.forEach { it.privateKey.fill(0) }
             }
         }
 
         val fused = fuseCurrentPosition(rawPositions)
+        trace("totalRaw=${rawPositions.size} fused=${fused != null} latestTime=${fused?.time}")
         return LocationResult(
             positions = listOfNotNull(fused),
             battery = latestBattery,
@@ -110,6 +154,7 @@ class OfflineLocationResolver(
     }
 
     companion object {
+        private const val BATCH_SIZE = 20
         private const val RECENT_WINDOW_MS = 10 * 60_000L
         private const val ANCHOR_WINDOW_MS = 2 * 60_000L
         private const val OUTLIER_METERS = 300.0

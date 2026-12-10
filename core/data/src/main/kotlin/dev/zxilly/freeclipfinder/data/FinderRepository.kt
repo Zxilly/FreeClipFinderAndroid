@@ -196,7 +196,12 @@ class FinderRepository @Inject constructor(
         if (deviceKeys.isEmpty()) {
             throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
         }
-        OfflineLocationResolver(network).locate(deviceKeys)
+        OfflineLocationResolver(
+            network,
+            shortPeriodHint = local::shortPeriodHint,
+            rememberShortPeriod = local::rememberShortPeriod,
+            trace = { message -> android.util.Log.i("FinderLocate", message) }
+        ).locate(deviceKeys)
     }
     suspend fun ring(entry: DeviceEntry, stop: Boolean) = portalOperation { portal.bell(entry, stop) }
     suspend fun heartbeat() = portalOperation { portal.heartbeat() }

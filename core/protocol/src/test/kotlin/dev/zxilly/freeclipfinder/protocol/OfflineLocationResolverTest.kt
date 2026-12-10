@@ -36,4 +36,29 @@ class OfflineLocationResolverTest {
     fun returnsNullForEmptySamples() {
         assertNull(OfflineLocationResolver.fuseCurrentPosition(emptyList()))
     }
+
+    @Test
+    fun deriveOfflineKeysTracksSlowAdvancingShortPeriodWeeksLater() {
+        val crypto = PairingCrypto()
+        val pair = crypto.p224()
+        val pairingTime = 1_796_800_000_000L
+        val thirtyDaysLater = pairingTime + 30L * PairingCrypto.DAY_MS
+        val derived = crypto.deriveOfflineKeys(
+            basicPublicKey = pair.publicKey,
+            basicSecretKey = pair.privateKey,
+            master = ByteArray(16) { 1 },
+            fid = "0123456789ABCDEF012345",
+            n = ByteArray(32) { 2 },
+            r = ByteArray(32) { 3 },
+            pairingTime = pairingTime,
+            now = thirtyDaysLater,
+            hintShortPeriod = 14
+        )
+        val shortPeriods = derived.filter { it.keyType == 0 }.map { it.period }.toSet()
+        assertTrue(3 in shortPeriods)
+        assertTrue(14 in shortPeriods)
+        assertTrue(40 in shortPeriods)
+        val longPeriods = derived.filter { it.keyType == 1 }.map { it.period }.toSet()
+        assertTrue(31 in longPeriods)
+    }
 }

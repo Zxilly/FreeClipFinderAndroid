@@ -395,8 +395,13 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
     }
 
     /**
-     * Derives daily long-period (keyType=1) and recent short-period (keyType=0) public key hashes
-     * and corresponding P-224 private keys matching PairingKeysManager.queryTargetPublicKeyIndexes.
+     * Derives daily long-period (keyType=1) and short-period (keyType=0) public key hashes
+     * and corresponding P-224 private keys.
+     *
+     * Note: Accessories that do not receive periodic HMS GATT key-roll commands remain on their
+     * initial post-pairing short-period index (`i = 1..6`) while nearby/connected, or advance
+     * periodically when separated. Including both `1..6` and a recent window around `currentI`
+     * ensures reports are found in both regimes.
      */
     fun deriveOfflineKeys(
         basicPublicKey: ByteArray,
@@ -406,7 +411,9 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
         n: ByteArray,
         r: ByteArray,
         pairingTime: Long,
-        now: Long
+        now: Long,
+        shortLookbackPeriods: Int = 16,
+        hintShortPeriod: Int? = null
     ): List<OfflineDerivedKey> {
         require(basicPublicKey.size == PUBLIC_KEY_224 && basicSecretKey.size == PRIVATE_KEY_224 && master.size == 16)
         val vkTO2 = hkdf16(master, PairingSalts.updateVerify(fid))
@@ -440,17 +447,31 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
             longToken.fill(0)
 
             val currentI = (((now - pairingTime).coerceAtLeast(0L)) / PERIOD_MS).toInt() + 1
-            if (currentI <= 3_000) {
-                val startI = (currentI - 8).coerceAtLeast(1)
-                val endI = currentI + 2
+            val hintRange = hintShortPeriod?.takeIf { it > 0 }?.let { h ->
+                (h - 2).coerceAtLeast(1)..(h + HINT_SHORT_LOOKAHEAD)
+            }
+            val recentRange = if (currentI <= 3_000) {
+                (currentI - shortLookbackPeriods).coerceAtLeast(1)..(currentI + 2)
+            } else {
+                null
+            }
+            val maxShortI = listOfNotNull(
+                INITIAL_SHORT_KEY_PROBE,
+                hintRange?.last,
+                recentRange?.last
+            ).maxOrNull() ?: 0
+            if (maxShortI > 0) {
                 var shortToken = hkdf(ikmT, null, PairingSalts.initialPeriodToken(fid, n, r, SHORT_PERIOD), 32)
-                for (i in 1..endI) {
+                for (i in 1..maxShortI) {
                     if (i > 1) {
                         val prev = shortToken
                         shortToken = hkdf(ikmT, null, PairingSalts.nextPeriodToken(fid, prev, SHORT_PERIOD, i), 32)
                         prev.fill(0)
                     }
-                    if (i in startI..endI) {
+                    val wanted = i <= INITIAL_SHORT_KEY_PROBE ||
+                        (hintRange != null && i in hintRange) ||
+                        (recentRange != null && i in recentRange)
+                    if (wanted) {
                         val pub = upgradeShareK(shortToken, basicPublicKey)
                         val priv = upgradeSecretKey(shortToken, basicSecretKey)
                         out += OfflineDerivedKey(
@@ -523,6 +544,8 @@ class PairingCrypto(private val randomness: SecureRandom = SecureRandom()) {
         const val PERIOD_MS = 900_000L
         const val DAY_MS = 86_400_000L
         const val SHORT_PERIODS_PER_DAY = 96
+        const val INITIAL_SHORT_KEY_PROBE = 20
+        const val HINT_SHORT_LOOKAHEAD = 32
 
         const val WORK_KEY_1 = "workkey1"
         const val WORK_KEY_2 = "workkey2"
