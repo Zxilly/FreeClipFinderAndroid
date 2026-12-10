@@ -12,10 +12,16 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.zxilly.freeclipfinder.model.CoordinateSystem
+import dev.zxilly.freeclipfinder.model.LocationResult
+import dev.zxilly.freeclipfinder.model.Point
 import dev.zxilly.freeclipfinder.protocol.CookieRecord
+import dev.zxilly.freeclipfinder.protocol.Coordinates
 import dev.zxilly.freeclipfinder.protocol.LoginThrottle
 import dev.zxilly.freeclipfinder.protocol.ServerKeys
 import dev.zxilly.freeclipfinder.protocol.WireRandom
+import dev.zxilly.freeclipfinder.protocol.objectValue
+import dev.zxilly.freeclipfinder.protocol.text
 import dev.zxilly.freeclipfinder.protocol.toHex
 import dev.zxilly.freeclipfinder.protocol.wireJson
 import java.io.IOException
@@ -25,6 +31,9 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 private val Context.settings by preferencesDataStore(name = "finder")
 
@@ -135,6 +144,54 @@ class LocalState @Inject constructor(
         }
     }
 
+    suspend fun cachedLocations(): Map<String, LocationResult> {
+        val raw = context.settings.data.first()[CACHED_LOCATIONS] ?: return emptyMap()
+        val root = runCatching { wireJson.parseToJsonElement(raw).objectValue() }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<String, LocationResult>()
+        for ((key, value) in root) {
+            val obj = value.objectValue() ?: continue
+            val lat = obj.text("lat")?.toDoubleOrNull() ?: continue
+            val lng = obj.text("lng")?.toDoubleOrNull() ?: continue
+            val accuracy = obj.text("accuracy")?.toDoubleOrNull()
+            val time = obj.text("time")?.toLongOrNull()
+            val battery = obj.text("battery")?.toIntOrNull()
+            val pos = Coordinates.position(
+                original = Point(lat, lng),
+                system = CoordinateSystem.WGS84,
+                accuracy = accuracy,
+                time = time,
+                stale = false
+            )
+            out[key] = LocationResult(positions = listOf(pos), battery = battery, stale = false)
+        }
+        return out
+    }
+
+    suspend fun saveCachedLocation(deviceKey: String, result: LocationResult) {
+        val pos = result.positions.firstOrNull() ?: return
+        context.settings.edit { settings ->
+            val existing = settings[CACHED_LOCATIONS]
+                ?.let { runCatching { wireJson.parseToJsonElement(it).objectValue() }.getOrNull() }
+                ?.toMutableMap()
+                ?: LinkedHashMap()
+            existing[deviceKey] = buildJsonObject {
+                put("lat", pos.wgs84.latitude)
+                put("lng", pos.wgs84.longitude)
+                pos.accuracy?.let { put("accuracy", it) }
+                pos.time?.let { put("time", it) }
+                result.battery?.let { put("battery", it) }
+            }
+            settings[CACHED_LOCATIONS] = JsonObject(existing).toString()
+        }
+    }
+
+    suspend fun clearCachedLocations() {
+        context.settings.edit {
+            it.remove(CACHED_LOCATIONS)
+            it.remove(SHORT_PERIOD_HINTS)
+        }
+    }
+
     companion object {
         private val ACCOUNT = stringPreferencesKey("account")
         private val ACCOUNT_UUID = stringPreferencesKey("account_uuid")
@@ -151,6 +208,7 @@ class LocalState @Inject constructor(
         private val SERVER_KEY_ENCRYPTION = stringPreferencesKey("server_pub_encryption")
         private val SERVER_KEY_SIGNING = stringPreferencesKey("server_pub_signing")
         private val SHORT_PERIOD_HINTS = stringPreferencesKey("short_period_hints")
+        private val CACHED_LOCATIONS = stringPreferencesKey("cached_locations")
     }
 }
 

@@ -163,6 +163,7 @@ class FinderRepository @Inject constructor(
             accountTokens.invalidate()
             cookies.replace(emptyList())
             secrets.clearSession()
+            local.clearCachedLocations()
         }
     }
 
@@ -185,23 +186,32 @@ class FinderRepository @Inject constructor(
         mergeCloudAndLocalDevices(cloudDevices, localKeys)
     }
 
+    suspend fun cachedLocations(): Map<String, LocationResult> = withContext(Dispatchers.IO) {
+        local.cachedLocations()
+    }
+
     suspend fun locate(entry: DeviceEntry): LocationResult = portalOperation {
-        if (PortalSession.valid(cookies.fields(portalBase))) {
-            return@portalOperation portal.locate(entry)
+        val resolved = if (PortalSession.valid(cookies.fields(portalBase))) {
+            portal.locate(entry)
+        } else {
+            val ownerId = pairingOwner()
+            val deviceKeys = keys.forDevice(entry.device.id, ownerId).ifEmpty {
+                entry.device.sn.takeIf(String::isNotBlank)?.let { keys.forDevice(it, ownerId) }.orEmpty()
+            }
+            if (deviceKeys.isEmpty()) {
+                throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
+            }
+            OfflineLocationResolver(
+                network,
+                shortPeriodHint = local::shortPeriodHint,
+                rememberShortPeriod = local::rememberShortPeriod,
+                trace = { message -> android.util.Log.i("FinderLocate", message) }
+            ).locate(deviceKeys)
         }
-        val ownerId = pairingOwner()
-        val deviceKeys = keys.forDevice(entry.device.id, ownerId).ifEmpty {
-            entry.device.sn.takeIf(String::isNotBlank)?.let { keys.forDevice(it, ownerId) }.orEmpty()
+        if (resolved.positions.isNotEmpty()) {
+            local.saveCachedLocation(entry.key, resolved)
         }
-        if (deviceKeys.isEmpty()) {
-            throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
-        }
-        OfflineLocationResolver(
-            network,
-            shortPeriodHint = local::shortPeriodHint,
-            rememberShortPeriod = local::rememberShortPeriod,
-            trace = { message -> android.util.Log.i("FinderLocate", message) }
-        ).locate(deviceKeys)
+        resolved
     }
     suspend fun ring(entry: DeviceEntry, stop: Boolean) = portalOperation { portal.bell(entry, stop) }
     suspend fun heartbeat() = portalOperation { portal.heartbeat() }

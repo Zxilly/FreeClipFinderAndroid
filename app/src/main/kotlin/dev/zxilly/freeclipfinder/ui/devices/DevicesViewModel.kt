@@ -78,16 +78,27 @@ class DevicesViewModel @Inject constructor(
         listJob = viewModelScope.launch {
             session.perform({ state -> mutableUi.update { it.copy(list = state) } }) {
                 val items = repository.devices()
+                val cached = repository.cachedLocations()
                 val keysByDevice = items.associate { entry ->
                     entry.key to repository.pairedKeys(entry).associate { it.fid to it.displayName }
                 }
                 mutableUi.update { current ->
                     val mergedDetails = current.details.toMutableMap()
-                    for ((key, keyNames) in keysByDevice) {
-                        val existing = mergedDetails[key] ?: DetailUi()
-                        mergedDetails[key] = existing.copy(keyNames = keyNames)
+                    for (entry in items) {
+                        val existing = mergedDetails[entry.key] ?: DetailUi()
+                        val keyNames = keysByDevice[entry.key].orEmpty()
+                        val location = existing.latestLocation ?: cached[entry.key]
+                        mergedDetails[entry.key] = existing.copy(
+                            keyNames = keyNames,
+                            latestLocation = location
+                        )
                     }
                     current.copy(devices = items, details = mergedDetails, lastSync = System.currentTimeMillis())
+                }
+                for (entry in items) {
+                    if (keysByDevice[entry.key].orEmpty().isNotEmpty()) {
+                        locate(entry)
+                    }
                 }
             }
         }
@@ -95,7 +106,16 @@ class DevicesViewModel @Inject constructor(
 
     fun loadDetail(entry: DeviceEntry) {
         viewModelScope.launch {
-            session.perform({ state -> changeDetail(entry) { it.copy(keyStatus = state) } }) { refreshKeys(entry) }
+            session.perform({ state -> changeDetail(entry) { it.copy(keyStatus = state) } }) {
+                val keys = refreshKeys(entry)
+                val current = detail(entry)
+                if (current.latestLocation?.positions.isNullOrEmpty() &&
+                    current.location !is UiState.Loading &&
+                    (keys.isNotEmpty() || entry.group != dev.zxilly.freeclipfinder.model.DeviceGroup.TAG)
+                ) {
+                    locate(entry)
+                }
+            }
         }
     }
 
@@ -162,9 +182,10 @@ class DevicesViewModel @Inject constructor(
         }
     }
 
-    private suspend fun refreshKeys(entry: DeviceEntry) {
+    private suspend fun refreshKeys(entry: DeviceEntry): Map<String, String> {
         val keys = repository.pairedKeys(entry).associate { it.fid to it.displayName }
         changeDetail(entry) { it.copy(keyNames = keys) }
+        return keys
     }
 
     private fun startCooldown(entry: DeviceEntry) {

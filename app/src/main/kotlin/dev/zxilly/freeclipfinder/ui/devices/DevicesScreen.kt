@@ -244,6 +244,7 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
     val hasKeys = state.keyNames.isNotEmpty()
     val status = when {
         entry.group == DeviceGroup.TAG && !hasKeys -> R.string.device_unpaired_key
+        state.location is UiState.Loading && location.positions.isEmpty() -> R.string.location_loading
         location.stale -> R.string.location_stale
         location.positions.isNotEmpty() -> R.string.location_available
         else -> R.string.location_empty

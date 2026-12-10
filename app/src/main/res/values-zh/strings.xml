@@ -227,4 +227,5 @@
     <string name="location_accuracy_label">定位精度</string>
     <string name="location_accuracy_value">±%1$.0f 米</string>
     <string name="location_time_label">定位时间</string>
+    <string name="location_loading">正在获取位置…</string>
 </resources>

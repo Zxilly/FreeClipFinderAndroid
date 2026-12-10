@@ -123,6 +123,7 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
             }
         }
         val warning = when {
+            state.location is UiState.Loading && position == null -> R.string.location_loading
             position == null -> R.string.location_empty
             position.time?.let { System.currentTimeMillis() - it > 86_400_000L } == true -> R.string.location_old
             result.stale -> R.string.location_stale
