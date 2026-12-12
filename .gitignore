@@ -19,3 +19,11 @@ build/
 docs/CODEX_*.txt
 docs/codex-run*.log
 docs/codex-last.txt
+
+# Only encrypted release material belongs in Git.
+/.signing/
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.password

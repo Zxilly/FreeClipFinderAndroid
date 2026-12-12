@@ -8,7 +8,7 @@
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/Zxilly/FreeClipFinderAndroid/releases) 下载签名 APK。0.0.1 使用独立的发布签名，与此前的调试包不同。如果已安装调试版，请先在设置中将配对密钥迁移到自己控制的另一部手机，并确认可用。卸载会清除本机应用数据。请勿公开密钥二维码。
+从 [GitHub Releases](https://github.com/Zxilly/FreeClipFinderAndroid/releases) 下载签名 APK，支持 Android 7.0 及以上版本。
 
 [华为官方离线查找说明](https://consumer.huawei.com/cn/support/content/zh-cn15966494/)列出了支持的鸿蒙设备、耳机版本和账号地区。此项目为安卓提供第三方实现，能否配对和收到上报仍取决于账号、设备、固件与服务可用性。
 
@@ -43,7 +43,7 @@
 .\gradlew.bat :core:protocol:mockWalkthrough
 ```
 
-未签名的发布包位于 `app/build/outputs/apk/release/app-release-unsigned.apk`，对外发布前需使用发布证书签名。
+未签名的发布包位于 `app/build/outputs/apk/release/app-release-unsigned.apk`，发布版使用[项目签名流程](signing/README.md)。
 
 Debug APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。调试构建使用 `-PfinderMockPort=18765` 可连接本地模拟服务。模拟器通过 `adb reverse tcp:18765 tcp:18765` 转发到主机。
 

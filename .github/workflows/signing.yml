@@ -1,0 +1,66 @@
+name: Release signing
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    tags: ['v*']
+    paths:
+      - signing/release.p12.gpg
+      - .github/workflows/signing.yml
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build release APK on request or for a version tag
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-37.0"
+          bash ./gradlew "-Dorg.gradle.java.home=$JAVA_HOME" --no-daemon :app:assembleRelease
+      - name: Check the signing identity and sign requested builds
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SIGN_APK: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing release secret}"
+          export ANDROID_KEYSTORE_PASSWORD="${ANDROID_KEYSTORE_PASSWORD%$'\r'}"
+          dir="$(mktemp -d "$RUNNER_TEMP/freeclip.XXXXXXXX")"
+          export GNUPGHOME="$dir"
+          trap 'gpgconf --kill gpg-agent || true; rm -rf -- "$dir"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | gpg --batch --pinentry-mode loopback \
+            --no-symkey-cache --passphrase-fd 0 --output "$dir/release.p12" --decrypt signing/release.p12.gpg
+          keytool -exportcert -alias freeclipfinder -keystore "$dir/release.p12" \
+            -storetype PKCS12 -storepass:env ANDROID_KEYSTORE_PASSWORD -file "$dir/cert.der"
+          printf '%s  %s\n' '12815363d6823b144bfe0d654597f992fe09930443ea1340f6e5b08729fdaa39' "$dir/cert.der" | sha256sum --check -
+          if [[ "$SIGN_APK" == true ]]; then
+            tools="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -1)"
+            apk=FreeClip-Finder.apk
+            "$tools" sign --ks "$dir/release.p12" --ks-key-alias freeclipfinder \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --v4-signing-enabled false --out "$apk" \
+              app/build/outputs/apk/release/app-release-unsigned.apk
+            "$tools" verify --verbose --print-certs "$apk"
+            sha256sum "$apk" > "$apk.sha256"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        with:
+          name: FreeClip-Finder-signed
+          path: |
+            FreeClip-Finder.apk
+            FreeClip-Finder.apk.sha256
+          if-no-files-found: error
