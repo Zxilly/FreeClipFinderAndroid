@@ -140,6 +140,48 @@ class ProtocolTest {
         assertThrows(ProtocolException::class.java) { BleFrames.decodeTlvs(byteArrayOf(0x22, 201.toByte()) + ByteArray(200)) }
     }
 
+    @Test fun plainConfigurationSplitsTheTlvAtEachWriteBoundary() {
+        for ((mtu, valueLimit) in listOf(23 to 12, 64 to 53, 210 to 199, 211 to 200, 517 to 200)) {
+            for (size in listOf(0, 1, valueLimit, valueLimit + 1, 2 * valueLimit, 715)) {
+                val value = ByteArray(size) { it.toByte() }
+                val payload = BleFrames.encodeTlvs(listOf(Tlv(0x22, value)))
+                val chunks = BleFrames.chunks(BleFrame(0x11, 0, payload), mtu)
+                val count = maxOf(1, (size + valueLimit - 1) / valueLimit)
+                assertEquals("mtu=$mtu size=$size", count, chunks.size)
+                for ((index, chunk) in chunks.withIndex()) {
+                    val from = index * valueLimit
+                    val length = minOf(valueLimit, size - from)
+                    val header = byteArrayOf(0x33, 0x11, 1, (count - 1).toByte(), index.toByte(), 0, 0x22, length.toByte())
+                    assertTrue(chunk.size <= minOf(mtu - 3, 208))
+                    assertArrayEquals(header + value.copyOfRange(from, from + length), chunk)
+                }
+                val joined = chunks.mapNotNull(BleFrameAssembler()::accept).single()
+                val field = BleFrames.decodeTlvs(joined.payload).single()
+                assertEquals(0x22, field.type)
+                assertArrayEquals(value, field.value)
+            }
+        }
+    }
+
+    @Test fun configurationRespectsFragmentCountAndMinimumTlvCapacity() {
+        fun frames(size: Int, mtu: Int): List<ByteArray> {
+            val payload = BleFrames.encodeTlvs(listOf(Tlv(0x22, ByteArray(size))))
+            return BleFrames.chunks(BleFrame(0x11, 0, payload), mtu)
+        }
+        assertEquals(256, frames(12 * 256, 23).size)
+        assertThrows(ProtocolException::class.java) { frames(12 * 256 + 1, 23) }
+        assertEquals("BLE_MTU", assertThrows(ProtocolException::class.java) { frames(1, 11) }.code)
+    }
+
+    @Test fun smallMtuLeavesCiphertextAndOtherCommandsOpaque() {
+        val bytes = ByteArray(45) { 0xff.toByte() }
+        for (frame in listOf(BleFrame(0x11, 1, bytes), BleFrame(0x10, 0, bytes))) {
+            val chunks = BleFrames.chunks(frame, 23)
+            val joined = chunks.mapNotNull(BleFrameAssembler()::accept).single()
+            assertArrayEquals(bytes, joined.payload)
+        }
+    }
+
     @Test fun encryptedFragmentsHaveIndexAndRoundTripAsOneGcmStream() {
         val key = ByteArray(16) { it.toByte() }
         val crypto = PairingCrypto()

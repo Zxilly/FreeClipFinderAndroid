@@ -64,11 +64,13 @@ object BleFrames {
         return BleFrame(packet.command, packet.flags, packet.piece)
     }
 
-    fun encodeTlvs(tlvs: List<Tlv>): ByteArray = wireBytes {
+    fun encodeTlvs(tlvs: List<Tlv>): ByteArray = encodeTlvs(tlvs, TLV_MAX)
+
+    private fun encodeTlvs(tlvs: List<Tlv>, valueLimit: Int): ByteArray = wireBytes {
         for (tlv in tlvs) {
             val source = tlv.value.wireSource()
             do {
-                val value = source.readByteArray(minOf(source.size, TLV_MAX.toLong()).toInt())
+                val value = source.readByteArray(minOf(source.size, valueLimit.toLong()).toInt())
                 BleTlvChunk(tlv.type, value).serialize(this)
             } while (!source.exhausted())
         }
@@ -113,13 +115,23 @@ object BleFrames {
         if (BleCommands.shortHeader(frame.command)) mtuError()
         val chunkLimit = minOf(maximum - HEADER_SIZE, ENCRYPTED_CHUNK)
         if (chunkLimit < 1) mtuError()
-        val count = (frame.payload.size + chunkLimit - 1) / chunkLimit
+        val payload = fragmentPayload(frame, chunkLimit)
+        val count = (payload.size + chunkLimit - 1) / chunkLimit
         if (count > 256) malformed("BLE.fragmentCount")
-        val source = frame.payload.wireSource()
+        val source = payload.wireSource()
         return List(count) { index ->
             val piece = source.readByteArray(minOf(source.size, chunkLimit.toLong()).toInt())
             framed(frame.command, count - 1, index, frame.flags, piece)
         }
+    }
+
+    private fun fragmentPayload(frame: BleFrame, chunkLimit: Int): ByteArray {
+        // The single plain C3 TLV needs its own type and length on every fragment.
+        if (frame.command != BleCommands.CONFIGURATION_FINAL || frame.flags != PLAIN) return frame.payload
+        val valueLimit = chunkLimit - BleTlvChunk.HEADER_SIZE
+        if (valueLimit >= TLV_MAX) return frame.payload
+        if (valueLimit < 1) mtuError()
+        return encodeTlvs(decodeTlvs(frame.payload), valueLimit)
     }
 
     fun result(payload: ByteArray): BleResult {
@@ -177,7 +189,7 @@ class BleResult(val source: Int, val code: Int)
 
 /** Physical TLV record: type (1 B), length (1 B), value (up to 200 B). */
 internal class BleTlvChunk(val type: Int, val value: ByteArray) {
-    val size get() = value.size + 2
+    val size get() = value.size + HEADER_SIZE
 
     fun serialize(sink: Sink) {
         require(type in 0..255 && value.size <= BleFrames.TLV_MAX)
@@ -187,8 +199,10 @@ internal class BleTlvChunk(val type: Int, val value: ByteArray) {
     }
 
     companion object {
+        const val HEADER_SIZE = 2
+
         fun parse(source: Source): BleTlvChunk {
-            if (!source.request(2)) malformed("BLE.TLV.header")
+            if (!source.request(HEADER_SIZE.toLong())) malformed("BLE.TLV.header")
             val type = source.readOctet()
             val size = source.readOctet()
             if (!source.request(size.toLong())) malformed("BLE.TLV.length")

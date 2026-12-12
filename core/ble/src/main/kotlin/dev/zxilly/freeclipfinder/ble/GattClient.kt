@@ -241,27 +241,10 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
         }
 
         private suspend fun writeCommand(command: Int, payload: ByteArray, key: ByteArray?) {
-            val wirePayload = if (command == BleCommands.CONFIGURATION_FINAL && key == null && mtu < 211) {
-                val chunkLimit = minOf(minOf(mtu - 3, 512) - BleFrames.HEADER_SIZE, BleFrames.ENCRYPTED_CHUNK)
-                val tlvMax = minOf((chunkLimit - 2).coerceAtLeast(1), BleFrames.TLV_MAX)
-                val tlvs = BleFrames.decodeTlvs(payload)
-                val out = java.io.ByteArrayOutputStream()
-                for (tlv in tlvs) {
-                    var offset = 0
-                    while (offset < tlv.value.size) {
-                        val len = minOf(tlv.value.size - offset, tlvMax)
-                        out.write(tlv.type and 0xFF)
-                        out.write(len and 0xFF)
-                        out.write(tlv.value, offset, len)
-                        offset += len
-                    }
-                }
-                out.toByteArray()
-            } else {
-                payload
-            }
-            val packet = BleFrames.seal(command, wirePayload, crypto, key)
-            val chunks = BleFrames.chunks(packet, mtu)
+            // A late onMtuChanged must not change the framing of a command in progress.
+            val commandMtu = mtu
+            val packet = BleFrames.seal(command, payload, crypto, key)
+            val chunks = BleFrames.chunks(packet, commandMtu)
             val reliableAck = (writer.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
             for ((index, chunk) in chunks.withIndex()) {
                 if (!write(checkNotNull(connection), chunk, reliableAck)) throw ProtocolException("GATT_WRITE", Problem.OFFLINE)

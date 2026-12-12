@@ -195,7 +195,9 @@ Write   : 0f9f8001-2ab2-45fb-82db-ba8efceae4b6   (phone → earbud, WRITE_TYPE_D
 Notify  : 0f9f8002-2ab2-45fb-82db-ba8efceae4b6   (earbud → phone, 订阅 CCCD 00002902-0000-1000-8000-00805f9b34fb)
 ```
 - 扫描:`BLUETOOTH_SCAN`(S+) / 旧权限兼容;按 Service UUID 过滤或按名称 `FreeClip`
-- 连接:`connectGatt(autoConnect=false, TRANSPORT_LE, PHY_LE_1M)`。连上后立刻 `discoverServices()`(先等 MTU 再发现会在部分栈上卡住),同时 `requestMtu(211)`(kit 常量:一包最大 6+202)。订阅完成后最多再等 2 秒 MTU 回调。通知回调是完整的一包。
+- 客户端用 `connectGatt(autoConnect=false, TRANSPORT_LE)` 连接，Android 8 及以上还指定 `PHY_LE_1M`。Android 13 及以下请求 MTU 211，若请求被接受，最多等待 2 秒回调，再发起一次服务发现。回调超时仍继续发现。
+- [Android 14 及以上的蓝牙栈](https://developer.android.com/about/versions/14/behavior-changes-all#mtu-set-to-517)在首个 GATT 客户端请求 MTU 时请求 517 字节，忽略后续请求。最终数值取决于双方协商。当前客户端在这些版本上跳过主动请求，直接发现服务。初始 MTU 为 23，收到成功的 MTU 回调后才更新。小 MTU 下首次绑定可能因分包传输失败而中断。系统蓝牙配对与应用内离线查找绑定是两个步骤，已配对设备和扫描发现的设备均通过上述 GATT 连接完成绑定。
+
 **命令包**(来自 kit `Command.getCommandHeader` + `CommandUtil.splice*Package`,serviceId 固定 `0x33`):
 
 无 `configType` 的命令(0x00–0x08,以及 0x15)在载荷为空时只有两字节。`queryAllTagInfo` 请求 = `33 08`:
@@ -214,7 +216,8 @@ Notify  : 0f9f8002-2ab2-45fb-82db-ba8efceae4b6   (earbud → phone, 订阅 CCCD 
 [5] flags         0x00 明文 / 0x01 加密
 [6..] payload
 ```
-载荷 >200B 时按 202B 切原始字节(不按 TLV 边界),每包:
+每条命令使用同一个 MTU 快照。ATT 写入上限为 `min(MTU − 3, 512)` 字节。需要分片时，带 6 字节帧头的每片载荷上限为 `min(MTU − 9, 202)` 字节。明文 `0x11` 的 C3 数据按每片预留 2 字节 TLV 头重新编码，在 MTU 23 时每片可装 12 字节 C3，在 MTU ≥ 211 时可装 200 字节。其他命令和密文按原始字节切分。
+
 ```
 [0] 0x33  [1] cmdId  [2] 0x01  [3] N-1  [4] index  [5] flags  [6..] ≤202B
 ```
