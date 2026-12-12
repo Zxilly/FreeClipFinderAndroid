@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="bind_limit_title">Binding on Android 14 and later</string>
+    <string name="bind_limit_help">Bluetooth packet size (MTU) limits can prevent offline finding from being set up. Try binding on an Android 7–13 phone, then scan the pairing key QR code in Settings on this phone.</string>
+    <string name="bind_mtu_error">The Bluetooth packet exceeds the limit for this connection</string>
+    <string name="bind_transfer_error">Data transfer to or from the earbuds failed</string>
+    <string name="bind_after_pairing">Select FreeClip 2 in Bluetooth settings, then return here to check its status. Already connected? Skip pairing. You can also scan directly.</string>
+    <string name="bind_open_bluetooth">Open Bluetooth settings</string>
+    <string name="bind_bluetooth_unavailable">Bluetooth scanning is unavailable. Check that Bluetooth is on in system settings.</string>
     <string name="bind_no_ble">This phone does not support Bluetooth LE.</string>
     <string name="bind_needs_location">Turn on Location so this version of Android can scan for nearby earbuds.</string>
     <string name="bind_open_permissions">Open app settings</string>
@@ -12,7 +19,7 @@
     <string name="bind_failed_heading">Binding incomplete</string>
     <string name="bind_running_heading">Binding your earbuds</string>
     <string name="bind_bonded_title">Paired with this phone</string>
-    <string name="bind_bonded_help">If your earbuds are already connected, check their status here. Otherwise, scan for nearby earbuds.</string>
+    <string name="bind_bonded_help">If connected, tap Inspect to set up offline finding without pairing again. Otherwise, scan for nearby earbuds.</string>
     <string name="bind_check_failed">Confirm the earbuds are connected in Bluetooth settings, or scan for them below.</string>
     <string name="bind_case_help">Put both earbuds in the case, keep the lid open and refresh.</string>
     <string name="bind_address_help">No valid address yet. Refresh the status or scan again.</string>

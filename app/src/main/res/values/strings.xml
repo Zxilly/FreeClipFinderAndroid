@@ -151,7 +151,7 @@
     <string name="bind_finish_devices">Done and view devices</string>
     <string name="bind_retry">Retry connection</string>
     <string name="bind_scan_retry">Scan again</string>
-    <string name="bind_empty_help">Open the case, check the earbud charge, and bring it within 30 cm of your phone.</string>
+    <string name="bind_empty_help">Place both earbuds in the case and leave the lid open. Hold the case button for about 2 seconds. Release it when the light flashes white to enter pairing mode.</string>
     <string name="bind_bluetooth_off">Enable Bluetooth to scan for earbuds.</string>
     <string name="settings_appearance">Appearance and language</string>
     <string name="settings_theme">Theme mode</string>
@@ -215,12 +215,12 @@
     <string name="bind_spp_switch_label">Offline switch</string>
     <string name="bind_spp_firmware_label">Case firmware</string>
     <string name="bind_spp_enable_switch">Enable switch</string>
-    <string name="bind_spp_activate">Activate finding</string>
+    <string name="bind_spp_activate">Set up offline finding</string>
     <string name="device_model_label">Model</string>
     <string name="device_firmware_label">Firmware</string>
     <string name="device_serial_label">Serial</string>
     <string name="settings_refresh_title">Auto-refresh interval</string>
-    <string name="bind_idle_hint">Keep your earbuds in the open charging case near your phone, then tap below to scan.</string>
+    <string name="bind_idle_hint">First time pairing or cannot find your earbuds?</string>
     <string name="device_unpaired_key">Key needed</string>
     <string name="location_recenter">Recenter map</string>
     <string name="location_wgs_label">WGS-84</string>

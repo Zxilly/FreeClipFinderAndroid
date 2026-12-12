@@ -111,6 +111,7 @@ fun errorText(code: String, problem: String, detail: String?): String {
         "DEVICES_TIMEOUT" -> return stringResource(R.string.error_devices_timeout)
         "SPP_CONNECT_TIMEOUT", "SPP_REPLY_TIMEOUT" -> return stringResource(R.string.bind_check_failed)
         "GATT_CONNECT_TIMEOUT", "GATT_DISCOVERY_TIMEOUT" -> return stringResource(R.string.bind_connection_timeout)
+        "BLE_DISABLED" -> return stringResource(R.string.bind_bluetooth_unavailable)
     }
     val message = when (code) {
         "KEY_ROLL_MATERIAL_REQUIRED" -> R.string.error_key_roll_material

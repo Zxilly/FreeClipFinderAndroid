@@ -4,6 +4,7 @@ package dev.zxilly.freeclipfinder.ui.bind
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -109,6 +110,12 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
     val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (bluetoothReadiness(context) == BluetoothReadiness.READY) model.scan()
     }
+    val pairingSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        // On the first visit the user can pair in Settings before ever pressing Scan.
+        if (bluetoothReadiness(context) == BluetoothReadiness.PERMISSION) {
+            permission.request { model.refreshBonded() }
+        }
+    }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         // Notification permission is optional. The Bluetooth grants are required.
         if (bluetoothReadiness(context) == BluetoothReadiness.READY) {
@@ -190,6 +197,9 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
             ) { displayed ->
                 when (displayed) {
                     1 -> LazyColumn(contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (readiness != BluetoothReadiness.UNSUPPORTED && hasBindingLimit(Build.VERSION.SDK_INT)) {
+                            item(key = "binding-limit") { BindingLimitNotice() }
+                        }
                         if (denied || readiness !in listOf(BluetoothReadiness.PERMISSION, BluetoothReadiness.READY)) {
                             item {
                                 val message = when (readiness) {
@@ -211,6 +221,14 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                                 }
                             }
                         } else {
+                            if (ui.offerPairingHelp()) {
+                                item(key = "pairing-help") {
+                                    PairingHelp(ui.scan is UiState.Data && ui.earbuds.isEmpty()) {
+                                        pairingSettings.launch(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                                        model.clearDiscovery()
+                                    }
+                                }
+                            }
                             if (ui.earbuds.isNotEmpty()) {
                                 item {
                                     Text(stringResource(R.string.bind_found, ui.earbuds.size), style = MaterialTheme.typography.titleSmallEmphasized)
@@ -233,40 +251,6 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                             }
                             if (ui.scan is UiState.Error) {
                                 item { FinderFeedback(ui.scan, showLoading = false) }
-                            }
-                            if (ui.earbuds.isEmpty() && ui.scan is UiState.Idle && ui.bonded.isEmpty()) {
-                                item {
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 16.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Box(
-                                            Modifier.size(72.dp).background(colors.surfaceContainerHigh, AcousticCircle),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            FinderIcon(R.drawable.finder_earbuds, modifier = Modifier.size(32.dp), tint = colors.primary)
-                                        }
-                                        Text(
-                                            stringResource(R.string.bind_idle_hint),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = colors.onSurfaceVariant,
-                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                                        )
-                                    }
-                                }
-                            }
-                            if (ui.earbuds.isEmpty() && ui.scan is UiState.Data) {
-                                item {
-                                    Panel {
-                                        Text(stringResource(R.string.bind_empty), style = MaterialTheme.typography.titleSmallEmphasized)
-                                        Text(
-                                            stringResource(R.string.bind_empty_help),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -320,8 +304,16 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                             }
                             if (current is BindingState.Failed) {
                                 val error = asProtocol(current.error)
-                                ErrorBanner(errorText(error.code, error.problem.name, error.detail), urgent = true)
-                                if (current.step == BindingStep.CONNECT) {
+                                val transferFailed = isBindingTransferFailure(current.step, error.code)
+                                val message = when {
+                                    error.code == "BLE_MTU" -> stringResource(R.string.error_code, stringResource(R.string.bind_mtu_error), error.code)
+                                    transferFailed -> stringResource(R.string.error_code, stringResource(R.string.bind_transfer_error), error.code)
+                                    else -> errorText(error.code, error.problem.name, error.detail)
+                                }
+                                ErrorBanner(message, urgent = true)
+                                if (transferFailed && hasBindingLimit(Build.VERSION.SDK_INT)) {
+                                    BindingLimitNotice()
+                                } else if (current.step == BindingStep.CONNECT && error.code.startsWith("GATT_")) {
                                     Text(
                                         stringResource(R.string.bind_reconnect_help),
                                         style = MaterialTheme.typography.bodyMedium,
@@ -419,6 +411,39 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BindingLimitNotice() {
+    val colors = MaterialTheme.colorScheme
+    Panel(color = colors.tertiaryContainer) {
+        Text(stringResource(R.string.bind_limit_title), style = MaterialTheme.typography.titleSmallEmphasized, color = colors.onTertiaryContainer)
+        Text(stringResource(R.string.bind_limit_help), style = MaterialTheme.typography.bodyMedium, color = colors.onTertiaryContainer)
+    }
+}
+
+@Composable
+private fun PairingHelp(emptyScan: Boolean, openSettings: () -> Unit) {
+    var settingsAvailable by remember { mutableStateOf(true) }
+    Panel {
+        Text(
+            stringResource(if (emptyScan) R.string.bind_empty else R.string.bind_idle_hint),
+            style = MaterialTheme.typography.titleSmallEmphasized
+        )
+        Text(stringResource(R.string.bind_empty_help), style = MaterialTheme.typography.bodyMedium)
+        Text(stringResource(R.string.bind_after_pairing), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (settingsAvailable) {
+            OutlinedButton(
+                onClick = {
+                    try {
+                        openSettings()
+                    } catch (_: ActivityNotFoundException) {
+                        settingsAvailable = false
+                    }
+                }
+            ) { Text(stringResource(R.string.bind_open_bluetooth)) }
         }
     }
 }

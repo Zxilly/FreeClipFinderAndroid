@@ -151,7 +151,7 @@
     <string name="bind_finish_devices">完成并查看设备</string>
     <string name="bind_retry">重试连接</string>
     <string name="bind_scan_retry">重新扫描</string>
-    <string name="bind_empty_help">请开盒、确认耳机电量充足，并将耳机放在手机 30 厘米以内。</string>
+    <string name="bind_empty_help">将两只耳机放入充电盒并保持开盖。按住充电盒功能键约 2 秒，白灯闪烁时松手，耳机即进入配对模式。</string>
     <string name="bind_bluetooth_off">开启蓝牙后即可扫描耳机。</string>
     <string name="settings_appearance">外观与语言</string>
     <string name="settings_theme">主题模式</string>
@@ -214,12 +214,12 @@
     <string name="bind_spp_switch_label">离线开关</string>
     <string name="bind_spp_firmware_label">充电盒版本</string>
     <string name="bind_spp_enable_switch">开启开关</string>
-    <string name="bind_spp_activate">激活远程定位</string>
+    <string name="bind_spp_activate">绑定离线查找</string>
     <string name="device_model_label">型号</string>
     <string name="device_firmware_label">固件</string>
     <string name="device_serial_label">序列号</string>
     <string name="settings_refresh_title">自动刷新间隔</string>
-    <string name="bind_idle_hint">将耳机放入充电盒并保持开盖，放在手机附近后点击下方按钮开始扫描。</string>
+    <string name="bind_idle_hint">首次配对或找不到耳机时</string>
     <string name="device_unpaired_key">本机缺少密钥</string>
     <string name="location_recenter">回到设备位置</string>
     <string name="location_wgs_label">坐标 (WGS-84)</string>
