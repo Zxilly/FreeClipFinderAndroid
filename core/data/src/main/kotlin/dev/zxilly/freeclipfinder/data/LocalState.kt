@@ -160,28 +160,38 @@ class LocalState @Inject constructor(
                 system = CoordinateSystem.WGS84,
                 accuracy = accuracy,
                 time = time,
-                stale = false
+                stale = true
             )
-            out[key] = LocationResult(positions = listOf(pos), battery = battery, stale = false)
+            out[key] = LocationResult(positions = listOf(pos), battery = battery, stale = true)
         }
         return out
     }
 
     suspend fun saveCachedLocation(deviceKey: String, result: LocationResult) {
-        val pos = result.positions.firstOrNull() ?: return
+        val pos = result.positions.maxByOrNull { it.time ?: Long.MIN_VALUE } ?: return
         context.settings.edit { settings ->
             val existing = settings[CACHED_LOCATIONS]
                 ?.let { runCatching { wireJson.parseToJsonElement(it).objectValue() }.getOrNull() }
                 ?.toMutableMap()
                 ?: LinkedHashMap()
+            val previous = existing[deviceKey]?.objectValue()
+            if (result.predates(previous?.text("time")?.toLongOrNull())) return@edit
             existing[deviceKey] = buildJsonObject {
                 put("lat", pos.wgs84.latitude)
                 put("lng", pos.wgs84.longitude)
                 pos.accuracy?.let { put("accuracy", it) }
                 pos.time?.let { put("time", it) }
-                result.battery?.let { put("battery", it) }
+                (result.battery ?: previous?.text("battery")?.toIntOrNull())?.let { put("battery", it) }
             }
             settings[CACHED_LOCATIONS] = JsonObject(existing).toString()
+        }
+    }
+
+    suspend fun removeCachedLocation(deviceKey: String) {
+        context.settings.edit { settings ->
+            val raw = settings[CACHED_LOCATIONS] ?: return@edit
+            val existing = runCatching { wireJson.parseToJsonElement(raw).objectValue() }.getOrNull() ?: return@edit
+            settings[CACHED_LOCATIONS] = JsonObject(existing - deviceKey).toString()
         }
     }
 

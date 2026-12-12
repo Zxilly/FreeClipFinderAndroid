@@ -5,10 +5,10 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.zxilly.freeclipfinder.ble.BindingController
 import dev.zxilly.freeclipfinder.ble.BindingState
-import dev.zxilly.freeclipfinder.ble.BindingStep
 import dev.zxilly.freeclipfinder.data.FinderRepository
 import dev.zxilly.freeclipfinder.data.FinderSession
 import dev.zxilly.freeclipfinder.model.DeviceEntry
+import dev.zxilly.freeclipfinder.model.DeviceGroup
 import dev.zxilly.freeclipfinder.model.LocationResult
 import dev.zxilly.freeclipfinder.model.Problem
 import dev.zxilly.freeclipfinder.model.ProtocolException
@@ -17,13 +17,14 @@ import dev.zxilly.freeclipfinder.model.asProtocol
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @HiltViewModel
 class DevicesViewModel @Inject constructor(
@@ -33,108 +34,99 @@ class DevicesViewModel @Inject constructor(
 ) : ViewModel() {
     private val mutableUi = MutableStateFlow(DevicesUi())
     val ui = mutableUi.asStateFlow()
-    private var autoRefresh: Job? = null
-    private var listJob: Job? = null
+    private val refresh = DeviceRefresh(viewModelScope, ::syncDevices, ::fetchLocation)
     private val cooldowns = mutableMapOf<String, Job>()
+    private var visible = false
+    private var selectedKey: String? = null
 
     init {
         viewModelScope.launch {
-            binding.state.collect { state ->
-                if (state is BindingState.Complete || (state is BindingState.Failed && state.step == BindingStep.KEY_ROLL)) refreshDevices()
-            }
-        }
-        viewModelScope.launch {
             var revision = -1L
-            var previousRefresh: Pair<Boolean?, Int>? = null
             session.state.collect { state ->
                 if (revision != state.revision) {
                     revision = state.revision
-                    listJob?.cancel()
-                    listJob = null
+                    refresh.configure(false, 0)
                     cooldowns.values.forEach { it.cancel() }
                     cooldowns.clear()
                     mutableUi.value = DevicesUi()
-                    if (state.signedIn == true) refreshDevices()
                 }
-                val timer = state.signedIn to state.refresh
-                if (timer != previousRefresh) {
-                    previousRefresh = timer
-                    autoRefresh?.cancel()
-                    if (state.signedIn == true && state.refresh > 0) {
-                        autoRefresh = viewModelScope.launch {
-                            while (true) {
-                                delay(state.refresh.toLong() * 60_000)
-                                refreshDevices()
-                            }
-                        }
-                    }
-                }
+                updateRefresh()
             }
         }
-    }
-
-    fun refreshDevices() {
-        if (listJob?.isActive == true || session.state.value.signedIn != true) return
-        listJob = viewModelScope.launch {
-            session.perform({ state -> mutableUi.update { it.copy(list = state) } }) {
-                val items = repository.devices()
-                val cached = repository.cachedLocations()
-                val keysByDevice = items.associate { entry ->
-                    entry.key to repository.pairedKeys(entry).associate { it.fid to it.displayName }
-                }
-                mutableUi.update { current ->
-                    val mergedDetails = current.details.toMutableMap()
-                    for (entry in items) {
-                        val existing = mergedDetails[entry.key] ?: DetailUi()
-                        val keyNames = keysByDevice[entry.key].orEmpty()
-                        val location = existing.latestLocation ?: cached[entry.key]
-                        mergedDetails[entry.key] = existing.copy(
-                            keyNames = keyNames,
-                            latestLocation = location
-                        )
-                    }
-                    current.copy(devices = items, details = mergedDetails, lastSync = System.currentTimeMillis())
-                }
-                for (entry in items) {
-                    if (keysByDevice[entry.key].orEmpty().isNotEmpty()) {
-                        locate(entry)
-                    }
-                }
-            }
-        }
-    }
-
-    fun loadDetail(entry: DeviceEntry) {
         viewModelScope.launch {
-            session.perform({ state -> changeDetail(entry) { it.copy(keyStatus = state) } }) {
-                val keys = refreshKeys(entry)
-                val current = detail(entry)
-                if (current.latestLocation?.positions.isNullOrEmpty() &&
-                    current.location !is UiState.Loading &&
-                    (keys.isNotEmpty() || entry.group != dev.zxilly.freeclipfinder.model.DeviceGroup.TAG)
-                ) {
-                    locate(entry)
-                }
-            }
+            binding.state.collect { updateRefresh() }
         }
+    }
+
+    fun setVisible(value: Boolean) {
+        visible = value
+        updateRefresh()
+    }
+
+    private fun updateRefresh() {
+        val state = session.state.value
+        val active = visible && state.signedIn == true && binding.state.value !is BindingState.Running
+        refresh.configure(active, state.refresh)
+        if (!active) mutableUi.update { it.stopLoading() }
+    }
+
+    fun selectDetail(key: String?) {
+        selectedKey = key
+        val entry = mutableUi.value.devices.firstOrNull { it.key == key } ?: return
+        if (detail(entry).canLocate(entry)) refresh.locate(entry)
+    }
+
+    fun refreshDevices() = refresh.refresh()
+
+    private suspend fun syncDevices() {
+        session.perform({ state -> mutableUi.update { it.withListStatus(state) } }) {
+            // Publish locally paired devices before attempting the network. Keep them
+            // visible (including newly bound devices) even if the cloud is unreachable.
+            val local = repository.localDevices()
+            val cached = repository.cachedLocations()
+            if (local.isNotEmpty()) {
+                val current = mutableUi.value.devices
+                val byKey = current.associateBy { it.key }
+                val combined = current + local.filterNot { it.key in byKey }
+                showDevices(combined, cached, synced = false)
+            }
+            val items = withTimeoutOrNull(60_000) { repository.devices() }
+                ?: throw ProtocolException("DEVICES_TIMEOUT", Problem.NETWORK)
+            showDevices(items, cached, synced = true)
+        }
+        currentCoroutineContext().ensureActive()
+        // The catalog and the offline reports use separate requests. A catalog
+        // outage need not block lookups for devices already paired on this phone.
+        for (entry in mutableUi.value.lookupTargets(selectedKey)) {
+            refresh.locate(entry, fromList = true)
+        }
+    }
+
+    private suspend fun showDevices(items: List<DeviceEntry>, cached: Map<String, LocationResult>, synced: Boolean) {
+        val names = items.associate { entry ->
+            entry.key to repository.pairedKeys(entry).associate { it.fid to it.displayName }
+        }
+        currentCoroutineContext().ensureActive()
+        mutableUi.update { it.withDevices(items, names, cached, if (synced) System.currentTimeMillis() else null) }
     }
 
     fun locate(entry: DeviceEntry) {
-        if (detail(entry).location is UiState.Loading) return
-        viewModelScope.launch {
-            changeDetail(entry) { it.copy(location = UiState.Loading) }
-            try {
-                val result = repository.locate(entry)
-                changeDetail(entry) {
-                    val previous = it.latestLocation ?: entry.device.locateResult
-                    it.copy(location = UiState.Data(Unit), latestLocation = previous.merge(result))
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                val problem = session.report(error)
-                changeDetail(entry) { it.copy(location = UiState.Error(problem)) }
-            }
+        if (detail(entry).canLocate(entry)) refresh.locate(entry)
+    }
+
+    private suspend fun fetchLocation(entry: DeviceEntry) {
+        changeDetail(entry) { it.copy(location = UiState.Loading) }
+        try {
+            val result = withTimeoutOrNull(90_000) { repository.locate(entry) }
+                ?: throw ProtocolException("LOCATE_TIMEOUT", Problem.NETWORK)
+            currentCoroutineContext().ensureActive()
+            changeDetail(entry) { it.withLocation(entry, result, System.currentTimeMillis()) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            val problem = session.report(error)
+            changeDetail(entry) { it.copy(location = UiState.Error(problem)) }
         }
     }
 
@@ -168,8 +160,14 @@ class DevicesViewModel @Inject constructor(
         val key = repository.pairedKeys(entry).firstOrNull { it.fid == fid }
             ?: throw ProtocolException("PAIRING_KEY_REQUIRED", Problem.MISSING)
         repository.unpair(key)
-        refreshKeys(entry)
-        refreshDevices()
+        val names = repository.pairedKeys(entry).associate { it.fid to it.displayName }
+        changeDetail(entry) {
+            if (names.isEmpty()) DetailUi(actions = it.actions) else it.copy(keyNames = names, location = UiState.Idle)
+        }
+        // A list fetch started before unpairing may still contain the old keys.
+        refresh.configure(false, 0)
+        mutableUi.update { it.stopLoading() }
+        updateRefresh()
         if (nearby) {
             try {
                 binding.unpairNearby(key)
@@ -180,12 +178,6 @@ class DevicesViewModel @Inject constructor(
                 throw ProtocolException("BLE_UNPAIR_" + cause.code, cause.problem, cause.detail)
             }
         }
-    }
-
-    private suspend fun refreshKeys(entry: DeviceEntry): Map<String, String> {
-        val keys = repository.pairedKeys(entry).associate { it.fid to it.displayName }
-        changeDetail(entry) { it.copy(keyNames = keys) }
-        return keys
     }
 
     private fun startCooldown(entry: DeviceEntry) {
@@ -207,7 +199,10 @@ class DevicesViewModel @Inject constructor(
     private fun detail(entry: DeviceEntry) = mutableUi.value.details[entry.key] ?: DetailUi()
 
     private fun changeDetail(entry: DeviceEntry, change: (DetailUi) -> DetailUi) {
-        mutableUi.update { it.copy(details = it.details + (entry.key to change(it.details[entry.key] ?: DetailUi()))) }
+        mutableUi.update { current ->
+            val detail = current.details[entry.key] ?: return@update current
+            current.copy(details = current.details + (entry.key to change(detail)))
+        }
     }
 }
 data class DevicesUi(
@@ -215,17 +210,79 @@ data class DevicesUi(
     val list: UiState<Unit> = UiState.Idle,
     val details: Map<String, DetailUi> = emptyMap(),
     val lastSync: Long? = null
-)
+) {
+    val refreshing get() = list is UiState.Loading || details.values.any { it.location is UiState.Loading }
+
+    internal fun lookupTargets(selected: String?): List<DeviceEntry> {
+        val failure = list as? UiState.Error
+        if (failure != null && failure.error.problem != Problem.NETWORK) return emptyList()
+        return devices.filter { entry ->
+            val detail = details[entry.key] ?: return@filter false
+            detail.keyNames.isNotEmpty() || (failure == null && entry.key == selected && detail.canLocate(entry))
+        }.sortedByDescending { it.key == selected }
+    }
+
+    internal fun withListStatus(state: UiState<Unit>): DevicesUi {
+        if (state !is UiState.Error) return copy(list = state)
+        // Keep the previous fix marked as cached until an independent lookup succeeds.
+        return copy(
+            list = state,
+            details = details.mapValues { (_, detail) ->
+                detail.copy(location = state, latestLocation = detail.latestLocation?.copy(stale = true))
+            }
+        )
+    }
+
+    internal fun stopLoading() = copy(
+        list = if (list is UiState.Loading) UiState.Idle else list,
+        details = details.mapValues { (_, detail) ->
+            if (detail.location is UiState.Loading) detail.copy(location = UiState.Idle) else detail
+        }
+    )
+
+    internal fun withDevices(
+        items: List<DeviceEntry>,
+        names: Map<String, Map<String, String>>,
+        cached: Map<String, LocationResult>,
+        syncedAt: Long?
+    ): DevicesUi {
+        val updated = items.associate { entry ->
+            val current = details[entry.key] ?: DetailUi()
+            val keys = names[entry.key].orEmpty()
+            val next = if (entry.group == DeviceGroup.TAG && keys.isEmpty()) {
+                DetailUi(actions = current.actions)
+            } else {
+                val known = current.latestLocation ?: cached[entry.key] ?: LocationResult()
+                current.copy(keyNames = keys, latestLocation = known.merge(entry.device.locateResult))
+            }
+            entry.key to next
+        }
+        return copy(devices = items, details = updated, lastSync = syncedAt ?: lastSync)
+    }
+}
 
 data class DetailUi(
     val location: UiState<Unit> = UiState.Idle,
     val latestLocation: LocationResult? = null,
     val actions: UiState<Unit> = UiState.Idle,
     val keyNames: Map<String, String> = emptyMap(),
-    val keyStatus: UiState<Unit> = UiState.Idle,
+    val checkedAt: Long? = null,
     val cooldown: Int = 0,
     val ring: SoundMethod? = null,
     val sentStop: Boolean = false
-)
+) {
+    fun canLocate(entry: DeviceEntry) = keyNames.isNotEmpty() || entry.group != DeviceGroup.TAG
+
+    internal fun withLocation(entry: DeviceEntry, result: LocationResult, time: Long): DetailUi {
+        val known = latestLocation ?: entry.device.locateResult
+        val merged = known.merge(result)
+        val retained = result.positions.isEmpty() || result.predates(known.positions.mapNotNull { it.time }.maxOrNull())
+        return copy(
+            location = UiState.Data(Unit),
+            latestLocation = if (retained && merged.positions.isNotEmpty()) merged.copy(stale = true) else merged,
+            checkedAt = time
+        )
+    }
+}
 
 enum class SoundMethod { REMOTE, NEARBY }

@@ -33,6 +33,17 @@ class OfflineLocationResolverTest {
     }
 
     @Test
+    fun rejectedOutlierDoesNotAdvanceTheFixTime() {
+        val time = 1_796_832_000_000L
+        val positions = listOf(
+            Coordinates.position(Point(31.2304, 121.4737), CoordinateSystem.WGS84, 12.0, time, stale = false),
+            Coordinates.position(Point(31.2305, 121.4737), CoordinateSystem.WGS84, 20.0, time + 1000, stale = false),
+            Coordinates.position(Point(31.2500, 121.4900), CoordinateSystem.WGS84, 150.0, time + 5000, stale = false)
+        )
+        assertEquals(time + 1000, OfflineLocationResolver.fuseCurrentPosition(positions)?.time)
+    }
+
+    @Test
     fun returnsNullForEmptySamples() {
         assertNull(OfflineLocationResolver.fuseCurrentPosition(emptyList()))
     }

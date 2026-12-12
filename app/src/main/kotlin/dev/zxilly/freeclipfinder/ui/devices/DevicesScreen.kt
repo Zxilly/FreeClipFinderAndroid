@@ -83,7 +83,7 @@ import java.util.Date
 
 @Composable
 fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Unit, bind: () -> Unit, detail: (DeviceEntry) -> Unit) {
-    val refreshing = ui.list is UiState.Loading
+    val refreshing = ui.refreshing
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0]
@@ -124,8 +124,20 @@ fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Uni
                     },
                     subtitle = {
                         Text(
-                            ui.lastSync?.let { stringResource(R.string.devices_synced, DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(it))) }
-                                ?: stringResource(R.string.devices_sync_wait),
+                            when {
+                                ui.list is UiState.Loading -> stringResource(R.string.device_syncing)
+
+                                refreshing -> stringResource(R.string.location_loading)
+
+                                ui.list is UiState.Error -> stringResource(R.string.device_sync_failed)
+
+                                ui.lastSync != null -> stringResource(
+                                    R.string.device_list_synced,
+                                    DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(ui.lastSync))
+                                )
+
+                                else -> stringResource(R.string.devices_sync_wait)
+                            },
                             style = MaterialTheme.typography.bodySmall
                         )
                     },
@@ -156,7 +168,7 @@ fun DeviceListScreen(ui: DevicesUi, model: DevicesViewModel, settings: () -> Uni
             model::refreshDevices,
             Modifier.fillMaxSize().padding(padding),
             indicator = {
-                if (refreshing) {
+                if (refreshing && ui.devices.isEmpty()) {
                     Box(Modifier.align(Alignment.TopCenter).padding(8.dp)) {
                         FinderLoading(stringResource(R.string.loading), 40.dp, contained = true)
                     }
@@ -244,8 +256,11 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
     val hasKeys = state.keyNames.isNotEmpty()
     val status = when {
         entry.group == DeviceGroup.TAG && !hasKeys -> R.string.device_unpaired_key
-        state.location is UiState.Loading && location.positions.isEmpty() -> R.string.location_loading
-        location.stale -> R.string.location_stale
+        state.location is UiState.Loading -> R.string.location_refreshing
+        state.location is UiState.Error && location.positions.isNotEmpty() -> R.string.location_failed_cached
+        state.location is UiState.Error -> R.string.location_failed
+        location.stale && location.positions.isNotEmpty() -> R.string.location_last_known
+        location.positions.firstOrNull()?.time?.let { System.currentTimeMillis() - it > 86_400_000L } == true -> R.string.location_last_known
         location.positions.isNotEmpty() -> R.string.location_available
         else -> R.string.location_empty
     }
@@ -290,8 +305,15 @@ private fun DeviceCard(entry: DeviceEntry, location: LocationResult, hero: Boole
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FinderButton(stringResource(R.string.devices_controls), open, Modifier.weight(1f), icon = R.drawable.finder_pin, height = 48.dp)
-                if (entry.device.canBell || entry.group == DeviceGroup.TAG) {
+                val needsKey = entry.group == DeviceGroup.TAG && !hasKeys
+                FinderButton(
+                    stringResource(if (needsKey) R.string.device_import_help else R.string.devices_controls),
+                    open,
+                    Modifier.weight(1f),
+                    icon = if (needsKey) null else R.drawable.finder_pin,
+                    height = 48.dp
+                )
+                if (!needsKey && (entry.device.canBell || entry.group == DeviceGroup.TAG)) {
                     val isNearby = entry.group == DeviceGroup.TAG || !entry.device.canBell
                     val ringEnabled = if (isNearby) {
                         hasKeys && state.actions !is UiState.Loading
@@ -355,7 +377,7 @@ internal fun BatteryTriad(entry: DeviceEntry, result: LocationResult) {
         }
         label to result.components.firstOrNull { it.id == id }?.battery
     }
-    BatterySlots(values)
+    if (result.battery == null || values.any { it.second != null }) BatterySlots(values)
     result.battery?.let { BatterySlot(R.string.battery_device, Battery(it, false), Modifier.fillMaxWidth()) }
 }
 

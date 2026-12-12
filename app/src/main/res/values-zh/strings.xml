@@ -51,7 +51,7 @@
     <string name="devices_title">查找设备</string>
     <string name="group_owned">我的设备</string>
     <string name="group_shared">家人共享</string>
-    <string name="group_tags">防丢件</string>
+    <string name="group_tags">查找网络设备</string>
     <string name="empty_group">没有设备</string>
     <string name="device_model">型号 · %1$s</string>
     <string name="device_firmware">固件 · %1$s</string>
@@ -220,7 +220,7 @@
     <string name="device_serial_label">序列号</string>
     <string name="settings_refresh_title">自动刷新间隔</string>
     <string name="bind_idle_hint">将耳机放入充电盒并保持开盖，放在手机附近后点击下方按钮开始扫描。</string>
-    <string name="device_unpaired_key">未配对密钥</string>
+    <string name="device_unpaired_key">本机缺少密钥</string>
     <string name="location_recenter">回到设备位置</string>
     <string name="location_wgs_label">坐标 (WGS-84)</string>
     <string name="location_source_label">原始坐标系</string>

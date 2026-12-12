@@ -86,7 +86,6 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
     val keyExport by model.keyExport.collectAsStateWithLifecycle()
     val keyTransfer by model.keyTransfer.collectAsStateWithLifecycle()
     val preferences = LocalUiPreferences.current
-    var refresh by remember(ui.refresh) { mutableStateOf(ui.refresh.toString()) }
     var refreshSheet by remember { mutableStateOf(false) }
     var logout by remember { mutableStateOf(false) }
     var scanningQr by remember { mutableStateOf(false) }
@@ -275,7 +274,7 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                         foreground = if (ui.signedIn == true) scheme.onTertiaryContainer else scheme.onSurfaceVariant
                     )
                 }
-                FinderFeedback(ui.login, R.string.settings_saved)
+                if (ui.login is UiState.Error) FinderFeedback(ui.login, R.string.settings_saved)
                 SectionDivider()
                 SettingsRow(title = stringResource(R.string.settings_version_label)) {
                     Text(
@@ -303,6 +302,8 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
     }
 
     if (refreshSheet) {
+        var refresh by remember(ui.refresh) { mutableStateOf(ui.refresh.toString()) }
+        val interval = refresh.trim().toIntOrNull()?.takeIf { it >= 0 }
         ModalBottomSheet(onDismissRequest = { refreshSheet = false }) {
             Column(
                 Modifier
@@ -345,6 +346,12 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                 SectionDivider()
                 OutlinedTextField(
                     value = refresh,
+                    isError = interval == null,
+                    supportingText = if (interval == null) {
+                        { Text(stringResource(R.string.error_refresh_input)) }
+                    } else {
+                        null
+                    },
                     onValueChange = { refresh = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.settings_refresh_custom)) },
@@ -354,8 +361,9 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
                 )
                 FinderButton(
                     label = stringResource(R.string.refresh_save),
+                    enabled = interval != null && !busy,
                     onClick = {
-                        model.saveRefresh(refresh.toIntOrNull())
+                        model.saveRefresh(interval)
                         refreshSheet = false
                     },
                     modifier = Modifier.fillMaxWidth(),

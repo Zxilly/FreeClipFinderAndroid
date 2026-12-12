@@ -42,7 +42,14 @@ data class LocationResult(
     val locked: Boolean? = null,
     val network: NetworkInfo? = null
 ) {
+    /** A delayed lookup must not replace a timestamped fix with older or undated data. */
+    fun predates(previousTime: Long?): Boolean {
+        val known = previousTime ?: return false
+        return positions.isNotEmpty() && (positions.mapNotNull { it.time }.maxOrNull() ?: Long.MIN_VALUE) < known
+    }
+
     fun merge(next: LocationResult): LocationResult {
+        if (next.predates(positions.mapNotNull { it.time }.maxOrNull())) return this
         val parts = components.associateByTo(linkedMapOf(), ComponentInfo::id)
         for (part in next.components) {
             val previous = parts[part.id]

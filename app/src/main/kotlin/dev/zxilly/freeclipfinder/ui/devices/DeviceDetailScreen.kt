@@ -88,7 +88,14 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesViewModel, back: () -> Unit) {
+fun DeviceDetailScreen(
+    entry: DeviceEntry?,
+    detail: DetailUi?,
+    list: UiState<Unit>,
+    model: DevicesViewModel,
+    back: () -> Unit,
+    settings: () -> Unit
+) {
     val state = detail ?: DetailUi()
     val colors = MaterialTheme.colorScheme
     val palette = LocalFinderColors.current
@@ -100,10 +107,23 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
     var recenterToken by remember(entry?.key) { mutableIntStateOf(0) }
     val ringTarget = remember { BringIntoViewRequester() }
     LaunchedEffect(state.ring) { if (state.ring != null) ringTarget.bringIntoView() }
-    LaunchedEffect(entry?.key) { if (entry != null) model.loadDetail(entry) }
     Page(entry?.device?.displayName ?: stringResource(R.string.details), back, barColor = colors.surface.copy(alpha = 0.9f)) { padding ->
         if (entry == null) {
-            Box(Modifier.padding(padding).padding(16.dp)) { ErrorBanner(stringResource(R.string.error_missing)) }
+            Column(Modifier.padding(padding).padding(16.dp)) {
+                when (list) {
+                    UiState.Idle, UiState.Loading -> FinderLoading(stringResource(R.string.loading), 40.dp)
+
+                    is UiState.Error -> {
+                        FinderFeedback(list)
+                        TextButton(onClick = model::refreshDevices) { Text(stringResource(R.string.refresh)) }
+                    }
+
+                    is UiState.Data -> {
+                        Text(stringResource(R.string.device_no_longer_listed))
+                        TextButton(onClick = back) { Text(stringResource(R.string.device_return_to_list)) }
+                    }
+                }
+            }
             return@Page
         }
         val result = state.latestLocation ?: entry.device.locateResult
@@ -122,15 +142,21 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                 model.ring(entry, stop, near = false)
             }
         }
+        val canLocate = state.canLocate(entry)
+        val loading = state.location is UiState.Loading || list is UiState.Loading
+        val locationError = state.location is UiState.Error
         val warning = when {
-            state.location is UiState.Loading && position == null -> R.string.location_loading
+            !canLocate -> R.string.device_unpaired_key
+            loading && position == null -> R.string.location_loading
+            locationError && position != null -> R.string.location_failed_cached
+            locationError -> R.string.location_failed
             position == null -> R.string.location_empty
             position.time?.let { System.currentTimeMillis() - it > 86_400_000L } == true -> R.string.location_old
-            result.stale -> R.string.location_stale
+            result.stale -> R.string.location_last_known
             else -> null
         }
         BoxWithConstraints(Modifier.padding(padding)) {
-            val mapHeight = (maxHeight * 0.44f).coerceIn(260.dp, 380.dp)
+            val mapHeight = if (canLocate) (maxHeight * 0.44f).coerceIn(260.dp, 380.dp) else 148.dp
             val compact = maxHeight < 570.dp
             Column(
                 Modifier
@@ -167,7 +193,7 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                             modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
                         )
                     }
-                    if (state.location is UiState.Loading) {
+                    if (loading && canLocate) {
                         Box(Modifier.align(Alignment.TopEnd).padding(12.dp)) {
                             FinderLoading(stringResource(R.string.loading), 44.dp, contained = true)
                         }
@@ -187,11 +213,16 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                         Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        LocationToolbar(position, state.location is UiState.Loading) { model.locate(entry) }
+                        if (canLocate) LocationToolbar(position, loading) { model.locate(entry) }
                     }
                 }
 
-                if (position != null || state.location is UiState.Error) {
+                if (!canLocate) {
+                    Panel(Modifier.padding(horizontal = 16.dp)) {
+                        Text(stringResource(R.string.device_import_needed))
+                        TextButton(onClick = settings) { Text(stringResource(R.string.device_open_transfer)) }
+                    }
+                } else if (position != null || locationError || state.checkedAt != null) {
                     Panel(Modifier.padding(horizontal = 16.dp), colors.surfaceContainerHigh, shape = MaterialTheme.shapes.extraLarge) {
                         Text(
                             stringResource(R.string.location_title),
@@ -208,6 +239,15 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                             }
                         }
                         position?.let { LocationReadout(it) }
+                        if (!loading && !locationError) {
+                            state.checkedAt?.let {
+                                val locale = LocalConfiguration.current.locales[0]
+                                DetailInfoRow(
+                                    stringResource(R.string.location_checked),
+                                    DateFormat.getTimeInstance(DateFormat.MEDIUM, locale).format(Date(it))
+                                )
+                            }
+                        }
                         FinderFeedback(state.location, showLoading = false)
                     }
                 }
@@ -282,13 +322,11 @@ fun DeviceDetailScreen(entry: DeviceEntry?, detail: DetailUi?, model: DevicesVie
                                 }
                             }
                         }
-                        FinderFeedback(state.keyStatus, showLoading = false)
                         FinderFeedback(state.actions)
                         if (permission.denied) ErrorBanner(stringResource(R.string.permission_ble))
                     }
-                } else if (state.keyStatus is UiState.Error || state.actions is UiState.Error) {
+                } else if (state.actions is UiState.Error) {
                     Panel(Modifier.padding(horizontal = 16.dp)) {
-                        FinderFeedback(state.keyStatus, showLoading = false)
                         FinderFeedback(state.actions)
                     }
                 }

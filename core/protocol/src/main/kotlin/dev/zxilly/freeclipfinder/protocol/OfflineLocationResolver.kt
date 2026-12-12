@@ -212,7 +212,7 @@ class OfflineLocationResolver(
                 original = fusedPoint,
                 system = CoordinateSystem.WGS84,
                 accuracy = bestAccuracy,
-                time = latestTime.takeIf { it > 0L },
+                time = inliers.mapNotNull { it.time }.maxOrNull()?.takeIf { it > 0L },
                 stale = inliers.all { it.stale }
             )
         }

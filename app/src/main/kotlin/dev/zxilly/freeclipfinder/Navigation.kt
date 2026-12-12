@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -69,6 +71,17 @@ private fun MainNavHost(
         SplashLoading()
         return
     }
+    val destination = backStack.lastOrNull()
+    if (signedIn && (destination == Devices || destination is DeviceDetail)) {
+        LifecycleStartEffect(devices) {
+            devices.setVisible(true)
+            onStopOrDispose { devices.setVisible(false) }
+        }
+        DisposableEffect(devices, destination) {
+            devices.selectDetail((destination as? DeviceDetail)?.key)
+            onDispose { devices.selectDetail(null) }
+        }
+    }
     val back: () -> Unit = { if (backStack.size > 1) backStack.removeAt(backStack.lastIndex) }
     val openSettings: () -> Unit = {
         if (backStack.lastOrNull() != Settings) backStack.add(Settings)
@@ -102,7 +115,14 @@ private fun MainNavHost(
                 }
                 entry<DeviceDetail> { destination ->
                     val deviceUi by devices.ui.collectAsStateWithLifecycle()
-                    DeviceDetailScreen(deviceUi.devices.firstOrNull { it.key == destination.key }, deviceUi.details[destination.key], devices, back)
+                    DeviceDetailScreen(
+                        deviceUi.devices.firstOrNull { it.key == destination.key },
+                        deviceUi.details[destination.key],
+                        deviceUi.list,
+                        devices,
+                        back,
+                        openSettings
+                    )
                 }
                 entry<Bind> { BindScreen(bind, back) }
                 entry<Settings> { SettingsScreen(settings, back) }

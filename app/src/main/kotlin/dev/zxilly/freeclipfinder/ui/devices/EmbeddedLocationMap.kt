@@ -21,6 +21,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.zxilly.freeclipfinder.BuildConfig
 import dev.zxilly.freeclipfinder.model.Point
 import dev.zxilly.freeclipfinder.model.Position
 import dev.zxilly.freeclipfinder.ui.theme.LocalFinderColors
@@ -132,7 +133,7 @@ internal fun EmbeddedLocationMap(
 
 private fun configureOsmdroid(context: Context) {
     val config = Configuration.getInstance()
-    config.userAgentValue = "Mozilla/5.0 (Linux; Android 14) FreeClipFinder/1.0"
+    config.userAgentValue = "FreeClipFinder/${BuildConfig.VERSION_NAME} (Android)"
     config.tileDownloadThreads = 6
     config.tileFileSystemThreads = 4
     val base = File(context.cacheDir, "osmdroid")

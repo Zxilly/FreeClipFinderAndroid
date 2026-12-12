@@ -176,6 +176,11 @@ class FinderRepository @Inject constructor(
     suspend fun refreshMinutes(value: Int) = local.refreshMinutes(value)
     suspend fun resetFingerprint() = local.resetFingerprint()
 
+    suspend fun localDevices(): List<DeviceEntry> = portalOperation {
+        val owner = secrets.sessionUser()?.takeIf(String::isNotBlank) ?: return@portalOperation emptyList()
+        mergeCloudAndLocalDevices(emptyList(), keys.forOwner(owner))
+    }
+
     suspend fun devices(): List<DeviceEntry> = portalOperation {
         if (PortalSession.valid(cookies.fields(portalBase))) {
             return@portalOperation portal.devices()
@@ -278,6 +283,11 @@ class FinderRepository @Inject constructor(
             if (key.ownerId != null && key.ownerId != ownerId) throw ProtocolException("PAIRING_OWNER", Problem.ACCESS)
             network.unpair(key.fid)
             keys.delete(key.fid)
+            val primary = key.sn.ifBlank { key.fid }
+            if (keys.forDevice(primary, ownerId).isEmpty()) {
+                val entry = DeviceEntry(Device(id = primary, type = 0), DeviceGroup.TAG)
+                local.removeCachedLocation(entry.key)
+            }
         }
     }
 

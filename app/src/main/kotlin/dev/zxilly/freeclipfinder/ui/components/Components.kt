@@ -106,6 +106,12 @@ fun StatusFeedback(loading: Boolean, error: String?, done: Int?) {
 
 @Composable
 fun errorText(code: String, problem: String, detail: String?): String {
+    when (code) {
+        "LOCATE_TIMEOUT" -> return stringResource(R.string.error_locate_timeout)
+        "DEVICES_TIMEOUT" -> return stringResource(R.string.error_devices_timeout)
+        "SPP_CONNECT_TIMEOUT", "SPP_REPLY_TIMEOUT" -> return stringResource(R.string.bind_check_failed)
+        "GATT_CONNECT_TIMEOUT", "GATT_DISCOVERY_TIMEOUT" -> return stringResource(R.string.bind_connection_timeout)
+    }
     val message = when (code) {
         "KEY_ROLL_MATERIAL_REQUIRED" -> R.string.error_key_roll_material
 

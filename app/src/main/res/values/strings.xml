@@ -51,7 +51,7 @@
     <string name="devices_title">Find devices</string>
     <string name="group_owned">My devices</string>
     <string name="group_shared">Family sharing</string>
-    <string name="group_tags">Tags</string>
+    <string name="group_tags">Find Network devices</string>
     <string name="empty_group">No devices</string>
     <string name="device_model">Model · %1$s</string>
     <string name="device_firmware">Firmware · %1$s</string>

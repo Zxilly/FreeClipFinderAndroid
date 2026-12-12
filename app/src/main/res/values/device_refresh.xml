@@ -1,0 +1,18 @@
+<resources>
+    <string name="device_syncing">Syncing devices…</string>
+    <string name="device_sync_failed">Device list sync failed</string>
+    <string name="device_list_synced">Device list synced at %1$s</string>
+    <string name="device_no_longer_listed">This device is no longer in your list.</string>
+    <string name="device_return_to_list">Back to devices</string>
+    <string name="device_import_needed">This phone needs the pairing keys to locate these earphones. Export them on your paired phone and scan the code in Settings.</string>
+    <string name="device_open_transfer">Open settings</string>
+    <string name="location_failed_cached">Failed · Last known</string>
+    <string name="location_failed">Refresh failed</string>
+    <string name="location_last_known">Last known</string>
+    <string name="location_checked">Last checked</string>
+    <string name="location_refreshing">Updating…</string>
+    <string name="error_locate_timeout">Location request timed out. Try refreshing again.</string>
+    <string name="error_devices_timeout">Device list timed out. Check your connection and try again.</string>
+    <string name="bind_connection_timeout">Connection timed out. Keep the case open near your phone and scan again.</string>
+    <string name="device_import_help">How to import pairing keys</string>
+</resources>
