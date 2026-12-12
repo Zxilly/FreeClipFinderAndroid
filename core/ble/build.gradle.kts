@@ -1,6 +1,7 @@
 plugins {
     id("zxilly.android.library")
     id("zxilly.hilt")
+    id("zxilly.test")
 }
 
 android.namespace = "dev.zxilly.freeclipfinder.ble"

@@ -2,6 +2,7 @@ package dev.zxilly.freeclipfinder.ble
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
@@ -19,10 +20,10 @@ import java.io.IOException
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,10 +54,10 @@ class SppClient @Inject constructor(@param:ApplicationContext private val contex
                 val name = device.name.orEmpty()
                 name.contains("FreeClip", ignoreCase = true) ||
                     name.contains("FreeBuds", ignoreCase = true) ||
-                    name.contains("HUAWEI", ignoreCase = true)
+                    (name.contains("HUAWEI", ignoreCase = true) && device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO)
             }
             .map { BondedAudioDevice(it.address, it.name ?: it.address) }
-            .sortedBy { it.name }
+            .sortedWith(compareByDescending<BondedAudioDevice> { it.name.contains("FreeClip", ignoreCase = true) }.thenBy { it.name })
     }
 
     suspend fun inspectOfflineFind(btMac: String, name: String, enableSwitchIfOff: Boolean = false): OfflineFindSnapshot = lock.withLock {
@@ -67,28 +68,17 @@ class SppClient @Inject constructor(@param:ApplicationContext private val contex
                 val decoder = MbbStreamDecoder()
                 val infoPayload = exchange(link, decoder, MbbFrames.getOfflineInfoCommand(), MbbFrames.SUBCMD_GET_INFO)
                 val info = MbbFrames.parseOfflineFindInfo(infoPayload)
-                Log.i(
-                    TAG,
-                    "offlineInfo mac=${info.findNetworkMac} ready=${info.readyStatus} mode=${info.workingMode} " +
-                        "act=(L=${info.leftActivated},R=${info.rightActivated},B=${info.boxActivated}) " +
-                        "conn=(L=${info.leftConnected},R=${info.rightConnected}) " +
-                        "fids=(L=${info.leftFid.isNotEmpty()},R=${info.rightFid.isNotEmpty()},B=${info.boxFid.isNotEmpty()}) " +
-                        "uids=(L=${info.leftUid.isNotEmpty()},R=${info.rightUid.isNotEmpty()},B=${info.boxUid.isNotEmpty()}) " +
-                        "boxVer=${info.boxVersion}"
-                )
-                var switchState = runCatching {
+                var switchState = try {
                     val swPayload = exchange(link, decoder, MbbFrames.getOfflineSwitchCommand(), MbbFrames.SUBCMD_GET_SWITCH)
                     MbbFrames.parseOfflineFindSwitch(swPayload)
-                }.getOrNull()
-                Log.i(TAG, "offlineSwitch=$switchState")
+                } catch (error: Exception) {
+                    if (error is CancellationException || enableSwitchIfOff) throw error
+                    null // Some firmware versions only support the status query.
+                }
                 if (enableSwitchIfOff && switchState != null && !switchState.anyEnabled) {
-                    runCatching {
-                        link.outputStream.write(MbbFrames.encode(MbbFrames.setOfflineSwitchCommand(true)))
-                        link.outputStream.flush()
-                        val updated = exchange(link, decoder, MbbFrames.getOfflineSwitchCommand(), MbbFrames.SUBCMD_GET_SWITCH)
-                        switchState = MbbFrames.parseOfflineFindSwitch(updated)
-                        Log.i(TAG, "offlineSwitch after enable=$switchState")
-                    }
+                    writeSwitch(link, true)
+                    val updated = exchange(link, decoder, MbbFrames.getOfflineSwitchCommand(), MbbFrames.SUBCMD_GET_SWITCH)
+                    switchState = MbbFrames.parseOfflineFindSwitch(updated)
                 }
                 OfflineFindSnapshot(btMac, name, info, switchState)
             }
@@ -100,8 +90,7 @@ class SppClient @Inject constructor(@param:ApplicationContext private val contex
             val device = adapter().getRemoteDevice(btMac)
             openSocket(device).use { link ->
                 val decoder = MbbStreamDecoder()
-                link.outputStream.write(MbbFrames.encode(MbbFrames.setOfflineSwitchCommand(enabled)))
-                link.outputStream.flush()
+                writeSwitch(link, enabled)
                 runCatching {
                     val payload = exchange(link, decoder, MbbFrames.getOfflineSwitchCommand(), MbbFrames.SUBCMD_GET_SWITCH)
                     MbbFrames.parseOfflineFindSwitch(payload)
@@ -121,53 +110,42 @@ class SppClient @Inject constructor(@param:ApplicationContext private val contex
         }
     }
 
+    private suspend fun writeSwitch(socket: BluetoothSocket, enabled: Boolean) {
+        socketOperation(socket, 5_000, "SPP_REPLY_TIMEOUT") {
+            socket.outputStream.write(MbbFrames.encode(MbbFrames.setOfflineSwitchCommand(enabled)))
+            socket.outputStream.flush()
+        }
+    }
+
     private suspend fun exchange(
         socket: BluetoothSocket,
         decoder: MbbStreamDecoder,
         command: ByteArray,
         expectedSubcmd: Int
-    ): ByteArray = coroutineScope {
-        val frame = MbbFrames.encode(command)
-        Log.i(TAG, "spp write ${frame.size}B subcmd=$expectedSubcmd")
-        socket.outputStream.write(frame)
-        socket.outputStream.flush()
-        val input = socket.inputStream
-        val buf = ByteArray(1024)
-        var timedOut = false
-        val watchdog = launch {
-            delay(5_000)
-            timedOut = true
-            runCatching { socket.close() }
-        }
-        try {
-            while (true) {
+    ): ByteArray = try {
+        socketOperation(socket, 5_000, "SPP_REPLY_TIMEOUT") {
+            socket.outputStream.write(MbbFrames.encode(command))
+            socket.outputStream.flush()
+            val input = socket.inputStream
+            val buf = ByteArray(1024)
+            var result: ByteArray? = null
+            while (result == null) {
                 val read = input.read(buf)
                 if (read <= 0) throw IOException("SPP EOF")
-                for (payload in decoder.feed(buf.copyOf(read))) {
-                    val sub = MbbFrames.subcommand(payload)
-                    Log.i(
-                        TAG,
-                        "spp recv ${payload.size}B svc=${payload.getOrNull(0)?.toInt()?.and(0xFF)} " +
-                            "cmd=${payload.getOrNull(1)?.toInt()?.and(0xFF)} sub=$sub"
-                    )
-                    if (sub == expectedSubcmd) return@coroutineScope payload
-                }
+                result = decoder.feed(buf.copyOf(read)).firstOrNull { MbbFrames.subcommand(it) == expectedSubcmd }
             }
-        } catch (error: IOException) {
-            if (timedOut) throw ProtocolException("SPP_REPLY_TIMEOUT", Problem.OFFLINE)
-            throw ProtocolException("SPP_IO", Problem.OFFLINE, error.message)
-        } finally {
-            watchdog.cancel()
+            result
         }
-        @Suppress("UNREACHABLE_CODE")
-        throw ProtocolException("SPP_REPLY_TIMEOUT", Problem.OFFLINE)
+    } catch (error: IOException) {
+        throw ProtocolException("SPP_IO", Problem.OFFLINE)
     }
 
-    private fun openSocket(device: BluetoothDevice): BluetoothSocket {
+    private suspend fun openSocket(device: BluetoothDevice): BluetoothSocket {
         val uuids = listOf(SPP_UUID, HUAWEI_SPP_UUID)
         var lastError: Exception? = null
         for (uuid in uuids) {
             for (insecure in listOf(false, true)) {
+                currentCoroutineContext().ensureActive()
                 val candidate = runCatching {
                     if (insecure) {
                         device.createInsecureRfcommSocketToServiceRecord(uuid)
@@ -176,11 +154,12 @@ class SppClient @Inject constructor(@param:ApplicationContext private val contex
                     }
                 }.getOrNull() ?: continue
                 try {
-                    candidate.connect()
+                    socketOperation(candidate, 4_000, "SPP_CONNECT_TIMEOUT") { candidate.connect() }
                     Log.i(TAG, "spp connected uuid=$uuid insecure=$insecure")
                     return candidate
                 } catch (error: Exception) {
                     runCatching { candidate.close() }
+                    if (error is CancellationException || error is SecurityException) throw error
                     lastError = error
                     Log.w(TAG, "spp connect failed uuid=$uuid insecure=$insecure: ${error.message}")
                 }

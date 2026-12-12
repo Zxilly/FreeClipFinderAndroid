@@ -147,8 +147,7 @@ class BindingController @Inject constructor(
             activeSound?.close()
             activeSound = null
         }
-        withTimeoutOrNull(8_000) { command(listOf(key), BleCommands.UNPAIR, keepAlive = false) }
-            ?: throw ProtocolException("BLE_TIMEOUT", Problem.OFFLINE)
+        awaitNearbyUnpair { command(listOf(key), BleCommands.UNPAIR, keepAlive = false) }
     }
 
     private suspend fun command(keys: List<PairingKey>, command: Int, keepAlive: Boolean): SoundSession? = withContext(Dispatchers.IO) {
@@ -290,6 +289,12 @@ class BindingController @Inject constructor(
         const val ADDRESS = "address"
         const val NAME = "name"
     }
+}
+
+// A successful non-keepalive command has no live session to return. Use Unit
+// for completion so that only expiry of this timeout produces null.
+internal suspend fun awaitNearbyUnpair(command: suspend () -> Unit) {
+    withTimeoutOrNull(8_000) { command() } ?: throw ProtocolException("BLE_TIMEOUT", Problem.OFFLINE)
 }
 
 @AndroidEntryPoint

@@ -10,6 +10,7 @@ import dev.zxilly.freeclipfinder.ble.Earbud
 import dev.zxilly.freeclipfinder.ble.GattClient
 import dev.zxilly.freeclipfinder.ble.OfflineFindSnapshot
 import dev.zxilly.freeclipfinder.ble.SppClient
+import dev.zxilly.freeclipfinder.ble.withCandidate
 import dev.zxilly.freeclipfinder.data.FinderSession
 import dev.zxilly.freeclipfinder.model.UiState
 import javax.inject.Inject
@@ -48,11 +49,15 @@ class BindViewModel @Inject constructor(
 
     fun refreshBonded() {
         val devices = runCatching { spp.bondedHuaweiAudio() }.getOrDefault(emptyList())
-        mutableUi.update { it.copy(bonded = devices) }
+        mutableUi.update { ui ->
+            ui.copy(bonded = devices, snapshot = ui.snapshot?.takeIf { snapshot -> devices.any { it.address == snapshot.btMac } })
+        }
     }
 
     fun inspectBonded(device: BondedAudioDevice, enableSwitch: Boolean = false) {
-        sppJob?.cancel()
+        if (sppJob?.isActive == true || binding.state.value is BindingState.Running) return
+        stopScan()
+        mutableUi.update { it.copy(snapshot = null) }
         sppJob = viewModelScope.launch {
             session.perform({ state -> mutableUi.update { it.copy(sppStatus = state) } }) {
                 val snapshot = spp.inspectOfflineFind(device.address, device.name, enableSwitchIfOff = enableSwitch)
@@ -61,31 +66,16 @@ class BindViewModel @Inject constructor(
         }
     }
 
-    fun enableOfflineSwitch(device: BondedAudioDevice) {
-        sppJob?.cancel()
-        sppJob = viewModelScope.launch {
-            session.perform({ state -> mutableUi.update { it.copy(sppStatus = state) } }) {
-                spp.setOfflineSwitch(device.address, enabled = true)
-                val snapshot = spp.inspectOfflineFind(device.address, device.name, enableSwitchIfOff = false)
-                mutableUi.update { it.copy(snapshot = snapshot) }
-            }
-        }
-    }
-
     fun scan() {
+        if (sppJob?.isActive == true || binding.state.value is BindingState.Running) return
         stopScan()
         refreshBonded()
         scanJob = viewModelScope.launch {
-            mutableUi.update { it.copy(earbuds = emptyList()) }
+            mutableUi.update { it.copy(earbuds = emptyList(), snapshot = null, sppStatus = UiState.Idle) }
             session.perform({ state -> mutableUi.update { it.copy(scan = state) } }) {
                 withTimeoutOrNull(12_000) {
                     gatt.scan().collect { item ->
-                        mutableUi.update { ui ->
-                            ui.copy(
-                                earbuds = (ui.earbuds.filterNot { it.address == item.address } + item)
-                                    .sortedByDescending(Earbud::rssi)
-                            )
-                        }
+                        mutableUi.update { it.copy(earbuds = it.earbuds.withCandidate(item)) }
                     }
                 }
             }
@@ -98,8 +88,22 @@ class BindViewModel @Inject constructor(
         mutableUi.update { if (it.scan is UiState.Loading) it.copy(scan = UiState.Idle) else it }
     }
 
-    fun bind(earbud: Earbud) {
+    fun cancelInspection() {
+        sppJob?.cancel()
+        sppJob = null
+        mutableUi.update { it.copy(snapshot = null, sppStatus = UiState.Idle) }
+    }
+
+    fun clearDiscovery() {
         stopScan()
+        cancelInspection()
+        mutableUi.value = BindUi()
+    }
+
+    fun bind(earbud: Earbud) {
+        if (sppJob?.isActive == true || binding.state.value is BindingState.Running) return
+        dismissed.value = null
+        clearDiscovery()
         binding.start(earbud)
     }
 

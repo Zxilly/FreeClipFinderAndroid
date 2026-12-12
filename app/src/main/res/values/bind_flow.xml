@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bind_no_ble">This phone does not support Bluetooth LE.</string>
+    <string name="bind_needs_location">Turn on Location so this version of Android can scan for nearby earbuds.</string>
+    <string name="bind_open_permissions">Open app settings</string>
+    <string name="bind_found">Nearby devices (%1$d)</string>
+    <string name="bind_reconnect_help">Put both earbuds in the case. Keep the lid open and scan again to get their current Bluetooth address.</string>
+    <string name="bind_stop_scan">Stop scanning</string>
+    <string name="bind_stop_check">Cancel check</string>
+    <string name="bind_turn_bluetooth_on">Turn on Bluetooth</string>
+    <string name="bind_location_settings">Open Location settings</string>
+    <string name="bind_failed_heading">Binding incomplete</string>
+    <string name="bind_running_heading">Binding your earbuds</string>
+    <string name="bind_bonded_title">Paired with this phone</string>
+    <string name="bind_bonded_help">If your earbuds are already connected, check their status here. Otherwise, scan for nearby earbuds.</string>
+    <string name="bind_check_failed">Confirm the earbuds are connected in Bluetooth settings, or scan for them below.</string>
+    <string name="bind_case_help">Put both earbuds in the case, keep the lid open and refresh.</string>
+    <string name="bind_address_help">No valid address yet. Refresh the status or scan again.</string>
+    <string name="bind_enable_offline">Turn on offline finding</string>
+    <string name="bind_match">Name match</string>
+    <string name="bind_read_device">Read earbud information</string>
+</resources>

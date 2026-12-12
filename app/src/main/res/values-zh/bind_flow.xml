@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bind_no_ble">这台手机不支持低功耗蓝牙。</string>
+    <string name="bind_needs_location">当前 Android 版本需要开启系统定位才能扫描附近的耳机。</string>
+    <string name="bind_open_permissions">打开应用权限设置</string>
+    <string name="bind_found">附近的设备（%1$d）</string>
+    <string name="bind_reconnect_help">将两只耳机放回盒内并保持开盖。重新扫描可获取当前的蓝牙地址。</string>
+    <string name="bind_stop_scan">停止扫描</string>
+    <string name="bind_stop_check">取消检查</string>
+    <string name="bind_turn_bluetooth_on">开启蓝牙</string>
+    <string name="bind_location_settings">打开定位设置</string>
+    <string name="bind_failed_heading">绑定未完成</string>
+    <string name="bind_running_heading">正在绑定耳机</string>
+    <string name="bind_bonded_title">已在系统蓝牙中配对</string>
+    <string name="bind_bonded_help">耳机已连接手机时，可直接读取状态。未连接时，请扫描附近的耳机。</string>
+    <string name="bind_check_failed">请在系统蓝牙中确认耳机已连接，或改用下方的扫描按钮。</string>
+    <string name="bind_case_help">请将两只耳机放回盒内，保持开盖后点刷新。</string>
+    <string name="bind_address_help">还没有可用的查找地址，请刷新状态或重新扫描。</string>
+    <string name="bind_enable_offline">开启离线查找</string>
+    <string name="bind_match">名称匹配</string>
+    <string name="bind_read_device">读取耳机信息</string>
+</resources>

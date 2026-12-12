@@ -40,8 +40,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class Earbud(val address: String, val name: String, val rssi: Int)
-
 @Singleton
 @SuppressLint("MissingPermission")
 class GattClient @Inject constructor(@param:ApplicationContext private val context: Context) {
@@ -51,11 +49,16 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
         val scanner = adapter().bluetoothLeScanner ?: throw ProtocolException("BLE_DISABLED", Problem.OFFLINE)
         fun report(result: ScanResult) {
             val record = result.scanRecord
-            val name = record?.deviceName ?: result.device.name
+            val name = record?.deviceName?.takeIf { it.isNotBlank() } ?: try {
+                result.device.name
+            } catch (_: SecurityException) {
+                close(ProtocolException("PERMISSION_REQUIRED", Problem.ACCESS))
+                return
+            }
             val serviceUuids = record?.serviceUuids.orEmpty()
             val serviceData = record?.serviceData.orEmpty()
             val hasFindService = serviceUuids.any { it.uuid == SERVICE || it in HUAWEI_ADV_UUIDS } ||
-                serviceData.keys.any { it in HUAWEI_ADV_UUIDS }
+                serviceData.keys.any { it.uuid == SERVICE || it in HUAWEI_ADV_UUIDS }
             val huaweiManuf = record?.getManufacturerSpecificData(HUAWEI_COMPANY_ID)
             val isHuaweiFind = hasFindService || (huaweiManuf != null && huaweiManuf.isNotEmpty() && isConnectable(result))
             val matchesName = name?.let {
@@ -65,12 +68,7 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
             } == true
             if (isHuaweiFind || matchesName) {
                 val label = name?.takeIf { it.isNotBlank() } ?: "HUAWEI Find (${result.device.address.takeLast(5)})"
-                android.util.Log.i(
-                    "FinderGatt",
-                    "scan hit addr=${result.device.address} rssi=${result.rssi} name=$name " +
-                        "uuids=${serviceUuids.size} svcData=${serviceData.keys.joinToString()} manufLen=${huaweiManuf?.size ?: 0}"
-                )
-                trySend(Earbud(result.device.address, label, result.rssi))
+                trySend(Earbud(result.device.address, label, result.rssi, isConnectable(result), hasFindService))
             }
         }
         val callback = object : ScanCallback() {
@@ -86,27 +84,7 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
 
     suspend fun open(address: String, maxAttempts: Int = 3): Link = connections.withLock {
         val device = adapter().getRemoteDevice(address)
-        // Fresh advertisements are short-lived: retry ONLY GATT connection failures
-        // before running the protocol block so cloud/protocol errors are never retried.
-        var last: ProtocolException = ProtocolException("GATT_CONNECT", Problem.OFFLINE)
-        var connected: Link? = null
-        for (attempt in 0 until maxAttempts.coerceAtLeast(1)) {
-            val candidate = Link()
-            try {
-                candidate.connect(context, device)
-                connected = candidate
-                break
-            } catch (error: ProtocolException) {
-                candidate.close()
-                last = error
-                android.util.Log.w("FinderGatt", "connect attempt ${attempt + 1} to $address failed: ${error.code}")
-                if (error.problem != Problem.OFFLINE) throw error
-            } catch (error: Exception) {
-                candidate.close()
-                throw error
-            }
-        }
-        connected ?: throw last
+        connectWithRetry(maxAttempts, ::Link) { it.connect(context, device) }
     }
 
     suspend fun <T> use(address: String, maxAttempts: Int = 3, block: suspend (Link) -> T): T = open(address, maxAttempts).use { link -> block(link) }
@@ -123,9 +101,8 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
         private val crypto = PairingCrypto()
         private var connection: BluetoothGatt? = null
         private lateinit var writer: BluetoothGattCharacteristic
-        private val services = CompletableDeferred<BluetoothGattService>()
+        private val setup = GattSetup<BluetoothGattService>()
         private val descriptorWritten = CompletableDeferred<Int>()
-        private val mtuReady = CompletableDeferred<Int>()
         private val writes = Channel<Int>(Channel.BUFFERED)
         private val notifications = Channel<ByteArray>(Channel.BUFFERED)
 
@@ -137,20 +114,7 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
                 if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
                     fail("GATT_CONNECTION_$status")
                 } else if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    // Match BleConnectImpl.onConnectionStateChange -> onMtuChanged -> discoverServices:
-                    // Android GATT serializes ATT operations, so calling discoverServices() and
-                    // requestMtu(211) back-to-back causes requestMtu(211) to be dropped.
-                    // On Android 14+ (API 34+), calling requestMtu(211) is forced by AOSP to 517,
-                    // so skip requestMtu there and discover immediately.
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        if (!gatt.requestMtu(211)) {
-                            mtuReady.complete(mtu)
-                            discover(gatt)
-                        }
-                    } else {
-                        mtuReady.complete(mtu)
-                        discover(gatt)
-                    }
+                    setup.connected.complete(Unit)
                 }
             }
 
@@ -159,14 +123,12 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     this@Link.mtu = mtu
                 }
-                if (mtuReady.complete(this@Link.mtu)) {
-                    discover(gatt)
-                }
+                setup.mtuReady.complete(Unit)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
                 val service = if (status == BluetoothGatt.GATT_SUCCESS) gatt.getService(SERVICE) else null
-                if (service == null) fail("GATT_SERVICE_$status") else services.complete(service)
+                if (service == null) fail("GATT_SERVICE_$status") else setup.services.complete(service)
             }
 
             override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -201,7 +163,7 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
                 false,
                 callback,
                 BluetoothDevice.TRANSPORT_LE,
-                BluetoothDevice.PHY_LE_1M
+                BluetoothDevice.PHY_LE_1M_MASK
             ) ?: throw ProtocolException("GATT_CONNECT", Problem.OFFLINE)
         }
 
@@ -217,17 +179,21 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
             } else {
                 connectCompatible(device, context)
             }
-            val service = waitFor("GATT_DISCOVERY_TIMEOUT") { services.await() }
+            val gatt = checkNotNull(connection)
+            val service = setup.discover(
+                // Keep the existing default MTU on Android 14 and later.
+                requestMtu = { Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE && gatt.requestMtu(211) },
+                startDiscovery = gatt::discoverServices
+            )
             writer = service.getCharacteristic(WRITE) ?: throw ProtocolException("GATT_WRITE_CHARACTERISTIC", Problem.OFFLINE)
             val notify = service.getCharacteristic(NOTIFY) ?: throw ProtocolException("GATT_NOTIFY_CHARACTERISTIC", Problem.OFFLINE)
             val descriptor = notify.getDescriptor(CCCD) ?: throw ProtocolException("GATT_CCCD", Problem.OFFLINE)
-            val gatt = checkNotNull(connection)
             if (!gatt.setCharacteristicNotification(notify, true) || !subscribe(gatt, descriptor)) {
                 throw ProtocolException("GATT_SUBSCRIBE", Problem.OFFLINE)
             }
-            val status = waitFor("GATT_SUBSCRIBE_TIMEOUT") { descriptorWritten.await() }
+            val status = withTimeoutOrNull(5_000) { descriptorWritten.await() }
+                ?: throw ProtocolException("GATT_SUBSCRIBE_TIMEOUT", Problem.OFFLINE)
             if (status != BluetoothGatt.GATT_SUCCESS) throw ProtocolException("GATT_SUBSCRIBE_$status", Problem.OFFLINE)
-            withTimeoutOrNull(2_000) { mtuReady.await() }
             // Match BleConnectManager.onDescriptorWrite + CommandListener.onBleReady:
             // request high-power (7.5–15ms CI) connection parameters and let LL update settle
             // so multi-packet writes (e.g. 60-packet 0x11 at mtu=23) finish well under MCU RX timeout.
@@ -308,21 +274,16 @@ class GattClient @Inject constructor(@param:ApplicationContext private val conte
         override fun close() {
             connection?.let { gatt ->
                 runCatching { gatt.disconnect() }
-                gatt.close()
+                runCatching { gatt.close() }
             }
             connection = null
             fail("GATT_CLOSED")
         }
 
-        private fun discover(gatt: BluetoothGatt) {
-            if (!gatt.discoverServices()) fail("GATT_DISCOVER")
-        }
-
         private fun fail(code: String) {
             val error = ProtocolException(code, Problem.OFFLINE)
-            services.completeExceptionally(error)
+            setup.fail(error)
             descriptorWritten.completeExceptionally(error)
-            mtuReady.completeExceptionally(error)
             writes.close(error)
             notifications.close(error)
         }

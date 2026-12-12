@@ -4,10 +4,12 @@ package dev.zxilly.freeclipfinder.ui.bind
 
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -44,10 +46,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,7 +72,9 @@ import dev.zxilly.freeclipfinder.ble.BondedAudioDevice
 import dev.zxilly.freeclipfinder.ble.Earbud
 import dev.zxilly.freeclipfinder.ble.GattClient
 import dev.zxilly.freeclipfinder.ble.OfflineFindSnapshot
+import dev.zxilly.freeclipfinder.ble.Preflight
 import dev.zxilly.freeclipfinder.ble.R as BleStrings
+import dev.zxilly.freeclipfinder.ble.preflight
 import dev.zxilly.freeclipfinder.model.UiState
 import dev.zxilly.freeclipfinder.model.asProtocol
 import dev.zxilly.freeclipfinder.ui.components.ErrorBanner
@@ -95,25 +99,28 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
     val permission = rememberRuntimePermissions(remember { GattClient.permissions() })
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    val manager = context.getSystemService(BluetoothManager::class.java)
+    val activity = LocalActivity.current
+    val readiness = rememberBluetoothReadiness(model)
     val reduced = LocalReducedMotion.current
     val motion = MaterialTheme.motionScheme
-    var pending by remember { mutableStateOf<Earbud?>(null) }
-    var selected by remember { mutableStateOf<Earbud?>(null) }
-    var bluetoothOff by remember { mutableStateOf(false) }
+    var selectedAddress by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedName by rememberSaveable { mutableStateOf("") }
+    val selected = selectedAddress?.let { Earbud(it, selectedName, 0) }
     val bluetooth = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        bluetoothOff = !runCatching { manager?.adapter?.isEnabled == true }.getOrDefault(false)
-        if (!bluetoothOff) permission.request(model::scan)
+        if (bluetoothReadiness(context) == BluetoothReadiness.READY) model.scan()
     }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pending?.let(model::bind)
-        pending = null
+        // Notification permission is optional. The Bluetooth grants are required.
+        if (bluetoothReadiness(context) == BluetoothReadiness.READY) {
+            selectedAddress?.let { model.bind(Earbud(it, selectedName, 0)) }
+        }
     }
     fun connect(earbud: Earbud) {
-        selected = earbud
+        selectedAddress = earbud.address
+        selectedName = earbud.name
         permission.request {
+            model.stopScan()
             if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                pending = earbud
                 notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 model.bind(earbud)
@@ -121,11 +128,11 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
         }
     }
     fun scan() = permission.request {
-        bluetoothOff = !runCatching { manager?.adapter?.isEnabled == true }.getOrDefault(false)
-        if (!bluetoothOff) {
-            model.scan()
-        } else if (manager?.adapter != null) {
-            bluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        when (bluetoothReadiness(context)) {
+            BluetoothReadiness.READY -> model.scan()
+            BluetoothReadiness.OFF -> bluetooth.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            BluetoothReadiness.LOCATION -> bluetooth.launch(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+            else -> Unit
         }
     }
 
@@ -137,13 +144,14 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
     }
     val running = current is BindingState.Running
     val scanning = ui.scan is UiState.Loading
-    LaunchedEffect(Unit) {
-        model.refreshBonded()
-    }
-    DisposableEffect(Unit) {
+    val inspecting = ui.sppStatus is UiState.Loading
+    val denied = permission.denied && readiness == BluetoothReadiness.PERMISSION
+    DisposableEffect(model, activity) {
         onDispose {
-            model.stopScan()
-            model.dismissResult()
+            if (activity?.isChangingConfigurations != true) {
+                model.clearDiscovery()
+                model.dismissResult()
+            }
         }
     }
     Page(
@@ -166,7 +174,7 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ScanHeader(step, scanning, running)
+            ScanHeader(step, scanning, running, current is BindingState.Failed)
             AnimatedContent(
                 targetState = step,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -182,9 +190,35 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
             ) { displayed ->
                 when (displayed) {
                     1 -> LazyColumn(contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (permission.denied || bluetoothOff) {
-                            item { ErrorBanner(stringResource(if (bluetoothOff) R.string.bind_bluetooth_off else R.string.permission_ble)) }
+                        if (denied || readiness !in listOf(BluetoothReadiness.PERMISSION, BluetoothReadiness.READY)) {
+                            item {
+                                val message = when (readiness) {
+                                    BluetoothReadiness.UNSUPPORTED -> R.string.bind_no_ble
+                                    BluetoothReadiness.OFF -> R.string.bind_bluetooth_off
+                                    BluetoothReadiness.LOCATION -> R.string.bind_needs_location
+                                    else -> R.string.permission_ble
+                                }
+                                ErrorBanner(stringResource(message))
+                            }
+                            if (denied) {
+                                item {
+                                    OutlinedButton(
+                                        onClick = {
+                                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) { Text(stringResource(R.string.bind_open_permissions)) }
+                                }
+                            }
                         } else {
+                            if (ui.earbuds.isNotEmpty()) {
+                                item {
+                                    Text(stringResource(R.string.bind_found, ui.earbuds.size), style = MaterialTheme.typography.titleSmallEmphasized)
+                                }
+                                itemsIndexed(ui.earbuds, key = { _, earbud -> earbud.address }) { index, earbud ->
+                                    ScanResult(earbud, index == 0 && earbud.namedFreeClip, enabled = !inspecting) { connect(earbud) }
+                                }
+                            }
                             if (ui.bonded.isNotEmpty()) {
                                 item {
                                     BondedAudioPanel(
@@ -192,7 +226,7 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                                         snapshot = ui.snapshot,
                                         sppStatus = ui.sppStatus,
                                         onInspect = { dev -> permission.request { model.inspectBonded(dev) } },
-                                        onEnableSwitch = { dev -> permission.request { model.enableOfflineSwitch(dev) } },
+                                        onEnableSwitch = { dev -> permission.request { model.inspectBonded(dev, enableSwitch = true) } },
                                         onActivate = { mac, name -> connect(Earbud(mac, name, 0)) }
                                     )
                                 }
@@ -233,9 +267,6 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                                         )
                                     }
                                 }
-                            }
-                            itemsIndexed(ui.earbuds, key = { _, earbud -> earbud.address }) { index, earbud ->
-                                ScanResult(earbud, index == 0) { connect(earbud) }
                             }
                         }
                     }
@@ -290,6 +321,13 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                             if (current is BindingState.Failed) {
                                 val error = asProtocol(current.error)
                                 ErrorBanner(errorText(error.code, error.problem.name, error.detail), urgent = true)
+                                if (current.step == BindingStep.CONNECT) {
+                                    Text(
+                                        stringResource(R.string.bind_reconnect_help),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -334,33 +372,59 @@ fun BindScreen(model: BindViewModel, back: () -> Unit) {
                     Text(stringResource(R.string.bind_cancel_connection), style = MaterialTheme.typography.labelLargeEmphasized)
                 }
 
-                is BindingState.Failed -> FinderButton(
-                    stringResource(if (selected == null) R.string.bind_scan_retry else R.string.bind_retry),
-                    {
-                        selected?.let(::connect) ?: run {
+                is BindingState.Failed -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (selected != null && readiness == BluetoothReadiness.READY) {
+                        FinderButton(
+                            stringResource(R.string.bind_retry),
+                            { connect(selected) },
+                            Modifier.weight(1f),
+                            tonal = current.step == BindingStep.CONNECT,
+                            height = 52.dp
+                        )
+                    }
+                    FinderButton(
+                        stringResource(R.string.bind_scan_retry),
+                        {
                             model.dismissResult()
                             scan()
-                        }
-                    },
-                    Modifier.fillMaxWidth(),
-                    height = 52.dp
-                )
+                        },
+                        Modifier.weight(1f),
+                        tonal = current.step != BindingStep.CONNECT,
+                        height = 52.dp
+                    )
+                }
 
-                BindingState.Idle -> FinderButton(
-                    stringResource(if (ui.scan is UiState.Data) R.string.bind_scan_retry else R.string.bind_scan),
-                    ::scan,
-                    Modifier.fillMaxWidth(),
-                    enabled = !scanning,
-                    busyLabel = stringResource(R.string.bind_scanning).takeIf { scanning },
-                    height = 52.dp
-                )
+                BindingState.Idle -> {
+                    val action = when {
+                        scanning -> R.string.bind_stop_scan
+                        inspecting -> R.string.bind_stop_check
+                        readiness == BluetoothReadiness.OFF -> R.string.bind_turn_bluetooth_on
+                        readiness == BluetoothReadiness.LOCATION -> R.string.bind_location_settings
+                        ui.scan !is UiState.Idle || ui.earbuds.isNotEmpty() -> R.string.bind_scan_retry
+                        else -> R.string.bind_scan
+                    }
+                    FinderButton(
+                        stringResource(action),
+                        {
+                            when {
+                                scanning -> model.stopScan()
+                                inspecting -> model.cancelInspection()
+                                else -> scan()
+                            }
+                        },
+                        Modifier.fillMaxWidth(),
+                        tonal = scanning || inspecting,
+                        enabled = readiness != BluetoothReadiness.UNSUPPORTED,
+                        height = 52.dp
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ScanHeader(step: Int, scanning: Boolean, connecting: Boolean) {
+private fun ScanHeader(step: Int, scanning: Boolean, connecting: Boolean, failed: Boolean) {
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val reduced = LocalReducedMotion.current
@@ -389,7 +453,7 @@ private fun ScanHeader(step: Int, scanning: Boolean, connecting: Boolean) {
                     stringResource(
                         when (step) {
                             1 -> R.string.bind_open_case
-                            2 -> R.string.bind_register
+                            2 -> if (failed) R.string.bind_failed_heading else R.string.bind_running_heading
                             else -> R.string.bind_complete
                         }
                     ),
@@ -425,16 +489,19 @@ private fun BondedAudioPanel(
     val scheme = MaterialTheme.colorScheme
     Panel(color = scheme.surfaceContainerHigh) {
         Text(
-            stringResource(R.string.bind_spp_title),
+            stringResource(R.string.bind_bonded_title),
             style = MaterialTheme.typography.titleSmallEmphasized,
             color = scheme.primary
         )
         Text(
-            stringResource(R.string.bind_spp_desc),
+            stringResource(R.string.bind_bonded_help),
             style = MaterialTheme.typography.bodySmall,
             color = scheme.onSurfaceVariant
         )
         FinderFeedback(sppStatus, showLoading = true)
+        if (sppStatus is UiState.Error) {
+            Text(stringResource(R.string.bind_check_failed), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+        }
         devices.forEachIndexed { index, device ->
             if (index > 0) HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
             val current = snapshot?.takeIf { it.btMac == device.address }
@@ -464,6 +531,7 @@ private fun BondedAudioPanel(
                 val info = current.info
                 val fnMac = info.findNetworkMac
                 val sw = current.switchState
+                val next = current.preflight()
                 HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.35f))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetaRow(stringResource(R.string.bind_spp_ready_label)) {
@@ -475,7 +543,7 @@ private fun BondedAudioPanel(
                     }
                     MetaRow(stringResource(R.string.bind_spp_mac_label)) {
                         Text(
-                            fnMac.ifBlank { stringResource(R.string.unknown) },
+                            if (fnMac.isBlank()) stringResource(R.string.unknown) else maskMac(fnMac),
                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             color = scheme.onSurface
                         )
@@ -502,26 +570,20 @@ private fun BondedAudioPanel(
                         }
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (sw != null && !sw.anyEnabled) {
-                        FinderButton(
-                            label = stringResource(R.string.bind_spp_enable_switch),
-                            onClick = { onEnableSwitch(device) },
-                            modifier = Modifier.weight(1f),
-                            enabled = sppStatus !is UiState.Loading,
-                            tonal = true,
-                            height = 44.dp
-                        )
-                    }
+                if (next == Preflight.OPEN_CASE || next == Preflight.REFRESH) {
+                    Text(
+                        stringResource(if (next == Preflight.OPEN_CASE) R.string.bind_case_help else R.string.bind_address_help),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.onSurfaceVariant
+                    )
+                } else {
                     FinderButton(
-                        label = stringResource(R.string.bind_spp_activate),
-                        onClick = { onActivate(fnMac.ifBlank { device.address }, device.name) },
-                        modifier = Modifier.weight(1f),
-                        enabled = fnMac.isNotBlank() && sppStatus !is UiState.Loading,
+                        label = stringResource(if (next == Preflight.TURN_ON) R.string.bind_enable_offline else R.string.bind_spp_activate),
+                        onClick = {
+                            if (next == Preflight.TURN_ON) onEnableSwitch(device) else onActivate(fnMac, device.name)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = sppStatus !is UiState.Loading,
                         height = 44.dp
                     )
                 }
@@ -553,7 +615,7 @@ private fun PartChip(label: String, active: Boolean) {
 }
 
 @Composable
-private fun ScanResult(earbud: Earbud, first: Boolean, connect: () -> Unit) {
+private fun ScanResult(earbud: Earbud, first: Boolean, enabled: Boolean, connect: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val border = if (first) Modifier.border(1.dp, scheme.tertiary.copy(alpha = 0.45f), MaterialTheme.shapes.large) else Modifier
     Panel(border, if (first) scheme.surfaceContainerHigh else scheme.surfaceContainerLow) {
@@ -570,7 +632,7 @@ private fun ScanResult(earbud: Earbud, first: Boolean, connect: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
             if (first) {
-                StatusPill(stringResource(R.string.bind_nearest), scheme.tertiaryContainer, scheme.onTertiaryContainer)
+                StatusPill(stringResource(R.string.bind_match), scheme.tertiaryContainer, scheme.onTertiaryContainer)
             }
         }
         Row(
@@ -585,7 +647,7 @@ private fun ScanResult(earbud: Earbud, first: Boolean, connect: () -> Unit) {
                     Text(stringResource(R.string.bind_rssi, earbud.rssi), style = MaterialTheme.typography.labelMediumEmphasized)
                 }
             }
-            FinderButton(stringResource(BleStrings.string.bind_connect), connect, tonal = true, height = 40.dp)
+            FinderButton(stringResource(BleStrings.string.bind_connect), connect, enabled = enabled, tonal = !first, height = 40.dp)
         }
     }
 }
@@ -594,7 +656,7 @@ private fun maskMac(address: String): String = address.split(':').mapIndexed { i
 
 private fun stepLabel(step: BindingStep): Int = when (step) {
     BindingStep.CONNECT -> BleStrings.string.bind_connect
-    BindingStep.C0 -> R.string.bind_c0
+    BindingStep.C0 -> R.string.bind_read_device
     BindingStep.REGISTER -> R.string.bind_register
     BindingStep.KEY_ROLL -> R.string.bind_key_roll
     BindingStep.COMPLETE -> R.string.bind_complete
