@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.core.content.edit
 import java.util.Locale
 
@@ -70,6 +71,9 @@ internal fun ProvideUiPreferences(preferences: UiPreferences, content: @Composab
     CompositionLocalProvider(
         LocalContext provides localized,
         LocalConfiguration provides config,
+        // Dialogs and sheets have their own window context. Keep their string
+        // resources on the language selected in the app.
+        LocalResources provides localized.resources,
         LocalUiPreferences provides preferences,
         content = content
     )

@@ -33,10 +33,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -304,7 +306,10 @@ fun SettingsScreen(model: SettingsViewModel, back: () -> Unit) {
     if (refreshSheet) {
         var refresh by remember(ui.refresh) { mutableStateOf(ui.refresh.toString()) }
         val interval = refresh.trim().toIntOrNull()?.takeIf { it >= 0 }
-        ModalBottomSheet(onDismissRequest = { refreshSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { refreshSheet = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded))
+        ) {
             Column(
                 Modifier
                     .fillMaxWidth()
